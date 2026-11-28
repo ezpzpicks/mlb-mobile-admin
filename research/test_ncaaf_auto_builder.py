@@ -312,10 +312,13 @@ def test_real_entry_point_morning_and_normal_lifecycle(database, monkeypatch, ho
     builder, result, _ = save_fixture()
     game = {**result['game'], 'Game Time': '2026-11-22T18:00:00Z',
             'Away Classification': classification, 'Home Classification': 'fbs'}
+    game['Season Type'] = 'regular'
+    monkeypatch.setattr(runner, 'fetch_scoreboard', lambda _: [scheduled_event(game)])
     insert_existing(connection, 'schedule', game)
     rows = market_rows()
     for row in rows:
         row['Updated At'] = now.isoformat()
+        row['Details JSON'] = json.dumps({'sourceKickoff':row['Game Time']})
     market = eligible_markets(rows, now)[0][0]
     if not fallback:
         for i,row in enumerate(rows):
@@ -386,3 +389,103 @@ def test_production_slate_schema_publishes_kickoff_and_indexed_identity(database
         assert timestamp(row['Game Time']) == market.kickoff
         assert timestamp(row['Build At']) == NOW
         assert row['Projected Home'] == '30' and row['Projected Away'] == '20'
+
+
+def flex_fixture():
+    from pathlib import Path
+    return json.loads((Path(__file__).parent / "fixtures/ncaaf_flex_week13.json").read_text())
+
+
+def test_flex_entry_point_keeps_live_and_final_closed_and_never_moves_friday_odds(monkeypatch, capsys):
+    from scripts import run_ncaaf_builder as cron
+    f = flex_fixture()
+    dt = datetime.fromisoformat("2026-11-28T19:26:00+00:00")
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt
+    class ReadOnly:
+        def __init__(self, *_): pass
+        def rows(self, tab, *_args, **_kwargs):
+            return f["stored"] if tab == "schedule" else f["quotes"] if tab == "weekly_market_trends" else []
+        def query(self, sql):
+            assert sql.startswith("SELECT ")
+            return []
+        def usage(self): return {"rows_written":0}
+    monkeypatch.setattr(cron, "Database", ReadOnly)
+    monkeypatch.setattr(cron, "datetime", Clock)
+    monkeypatch.setattr(turso, "is_turso_ready", lambda: True)
+    monkeypatch.setattr(cron, "fetch_scoreboard", lambda day: f["official"])
+    monkeypatch.setattr(cron, "fetch_covers_markets", lambda *_: ([], []))
+    args=SimpleNamespace(commit=False, evaluate=False, limit=8)
+    assert cron.run(args)==0
+    events=[json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert [e["id"] for e in events if e["event"]=="pending_market"] == ["401862839"]
+    assert not any(e["event"]=="built" for e in events)
+    # Controlled pregame status, with the actually archived pregame price quartet.
+    # The fetched ESPN status for FAU was already live; never call this a real prior status observation.
+    dt=datetime.fromisoformat("2026-11-28T17:45:00+00:00")
+    fa=next(e for e in f["official"] if e["id"]=="401862837")
+    fa["competitions"][0]["status"]={"type":{"state":"pre","name":"STATUS_SCHEDULED","completed":False}}
+    markets,_=eligible_markets(f["quotes"],dt)
+    assert len(markets)==1
+    with pytest.raises(ValueError,match="no unique verified"):
+        match_schedule(markets[0], f["stored"])
+    assert cron.run(args)==0
+    events=[json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    games=next(e["games"] for e in events if e["event"]=="plan")
+    assert [(g["game"],g["home_spread"],g["total"]) for g in games]==[("Florida Atlantic @ East Carolina",-2.5,58.5)]
+    assert games[0]["schedule"]["id"]=="401862837"
+    assert next(e for e in events if e["event"]=="pending_market")["utc"]=="2026-11-28T20:30:00+00:00"
+
+
+def test_exact_flex_identity_conflicts_midnight_competition_and_duplicates():
+    import copy
+    from shared.ncaaf_schedule_clock import resolve_schedule
+    f=flex_fixture()
+    e=next(x for x in f["official"] if x["id"]=="401862839")
+    row=next(x for x in f["stored"] if x["Game ID"]==e["id"])
+    day="2026-11-28"
+    r,issues=resolve_schedule([row,{**row,"Game Time":"TBD"}], [e,e], day)
+    assert len(r)==1 and issues[0]["category"]=="schedule_clock_superseded" and r[0]["Game Date"]==day and row["Game Date"]!=day
+    c=e["competitions"][0]
+    shell={**e,"competitions":[{**c,"timeValid":False}]}
+    for events in ([shell,e],[e,shell]):
+        got,_=resolve_schedule([row],events,day)
+        assert [x["Game ID"] for x in got]==[e["id"]]
+    for rows,events,reason in [
+        ([{**row,"Away Team":row["Home Team"],"Home Team":row["Away Team"]}], [e], "ordered_team_conflict"),
+        ([{**row,"Game ID":"999"}], [e], "missing_cached_event_id"),
+        ([row], [{**e,"competitions":[c,c]}], "competition_conflict"),
+        ([row], [{**e,"competitions":[{**c,"id":"999"}]}], "competition_conflict"),
+        ([row], [{**e,"competitions":[{**c,"timeValid":False}]}], "missing_verified_kickoff"),
+        ([row], [{**e,"season":{**e["season"],"type":3}}], "competition_metadata_conflict"),
+        ([row,{**row,"Away Classification":"fcs"}], [e], "conflicting_cached_duplicates"),
+    ]:
+        got,errors=resolve_schedule(rows,events,day)
+        assert not got and errors[0]["category"]==reason
+    later=copy.deepcopy(e);later["date"]=later["competitions"][0]["date"]="2026-11-28T05:00Z"
+    got,errors=resolve_schedule([row],[later,e],day)
+    assert not got and errors[0]["category"]=="conflicting_event_copies"
+    got,errors=resolve_schedule([row],[later],day)
+    assert got and errors[0]["category"]=="schedule_clock_superseded"
+    m=MarketGame(day,"Tulane","South Florida",timestamp("2026-11-28T20:30Z"),NOW,0,44,None,None,"test")
+    with pytest.raises(ValueError): match_schedule(m,got)
+    assert match_schedule(MarketGame(day,m.away,m.home,timestamp(later["date"]),NOW,0,44,None,None,"test"),got)["Game ID"]==e["id"]
+
+
+def test_scheduled_quotes_cannot_borrow_a_schedule_clock():
+    rows=market_rows()
+    for r in rows: r["Source Kickoff"]=r["Game Time"]
+    assert len(eligible_markets(rows,NOW)[0])==1
+    for v in [None, "", "2026-11-21T18:00Z", "2026-11-22T17:00Z"]:
+        rows[0]["Source Kickoff"]=v
+        assert not eligible_markets(rows,NOW)[0]
+
+def scheduled_event(game):
+    return {"id":game["Game ID"], "date":game["Game Time"], "week":{"number":int(game["Week"])},
+            "season":{"year":int(game["Season"]),"type":2},
+            "competitions":[{"id":game["Game ID"], "date":game["Game Time"], "timeValid":True,
+                             "status":{"type":{"name":"STATUS_SCHEDULED","state":"pre","completed":False}},
+                             "competitors":[{"homeAway":side.lower(),"team":{"id":side,"location":game[f"{side} Team"]}}
+                                            for side in ("Away","Home")]}]}

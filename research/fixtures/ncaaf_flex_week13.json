@@ -1,0 +1,334 @@
+{
+  "stored": [
+    {
+      "Game ID": "401862837",
+      "Season": "2026",
+      "Week": "13",
+      "Season Type": "regular",
+      "Game Date": "2026-11-27",
+      "Game Time": "2026-11-27T00:00:00-05:00",
+      "Away Team": "Florida Atlantic",
+      "Home Team": "East Carolina",
+      "Away Classification": "fbs",
+      "Home Classification": "fbs",
+      "Completed": "False"
+    },
+    {
+      "Game ID": "401862839",
+      "Season": "2026",
+      "Week": "13",
+      "Season Type": "regular",
+      "Game Date": "2026-11-27",
+      "Game Time": "2026-11-27T00:00:00-05:00",
+      "Away Team": "Tulane",
+      "Home Team": "South Florida",
+      "Away Classification": "fbs",
+      "Home Classification": "fbs",
+      "Completed": "False"
+    },
+    {
+      "Game ID": "401862838",
+      "Season": "2026",
+      "Week": "13",
+      "Season Type": "regular",
+      "Game Date": "2026-11-27",
+      "Game Time": "3:30 PM",
+      "Away Team": "Temple",
+      "Home Team": "Memphis",
+      "Away Classification": "fbs",
+      "Home Classification": "fbs",
+      "Completed": "FALSE"
+    },
+    {
+      "Game ID": "401862840",
+      "Season": "2026",
+      "Week": "13",
+      "Season Type": "regular",
+      "Game Date": "2026-11-28",
+      "Game Time": "2026-11-28T00:00:00-05:00",
+      "Away Team": "Tulsa",
+      "Home Team": "UTSA",
+      "Away Classification": "fbs",
+      "Home Classification": "fbs",
+      "Completed": "TRUE"
+    }
+  ],
+  "official": [
+    {
+      "id": "401862840",
+      "date": "2026-11-27T17:00Z",
+      "week": {
+        "number": 13
+      },
+      "season": {
+        "year": 2026,
+        "type": 2,
+        "slug": "regular-season"
+      },
+      "competitions": [
+        {
+          "id": "401862840",
+          "date": "2026-11-27T17:00Z",
+          "timeValid": true,
+          "status": {
+            "type": {
+              "name": "STATUS_FINAL",
+              "completed": true,
+              "state": "post"
+            }
+          },
+          "competitors": [
+            {
+              "homeAway": "home",
+              "team": {
+                "id": "2636",
+                "location": "UTSA",
+                "shortDisplayName": "UTSA",
+                "abbreviation": "UTSA"
+              }
+            },
+            {
+              "homeAway": "away",
+              "team": {
+                "id": "202",
+                "location": "Tulsa",
+                "shortDisplayName": "Tulsa",
+                "abbreviation": "TLSA"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "401862838",
+      "date": "2026-11-27T20:30Z",
+      "week": {
+        "number": 13
+      },
+      "season": {
+        "year": 2026,
+        "type": 2,
+        "slug": "regular-season"
+      },
+      "competitions": [
+        {
+          "id": "401862838",
+          "date": "2026-11-27T20:30Z",
+          "timeValid": true,
+          "status": {
+            "type": {
+              "name": "STATUS_FINAL",
+              "completed": true,
+              "state": "post"
+            }
+          },
+          "competitors": [
+            {
+              "homeAway": "home",
+              "team": {
+                "id": "235",
+                "location": "Memphis",
+                "shortDisplayName": "Memphis",
+                "abbreviation": "MEM"
+              }
+            },
+            {
+              "homeAway": "away",
+              "team": {
+                "id": "218",
+                "location": "Temple",
+                "shortDisplayName": "Temple",
+                "abbreviation": "TEM"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "401862837",
+      "date": "2026-11-28T18:00Z",
+      "week": {
+        "number": 13
+      },
+      "season": {
+        "year": 2026,
+        "type": 2,
+        "slug": "regular-season"
+      },
+      "competitions": [
+        {
+          "id": "401862837",
+          "date": "2026-11-28T18:00Z",
+          "timeValid": true,
+          "status": {
+            "type": {
+              "name": "STATUS_IN_PROGRESS",
+              "completed": false,
+              "state": "in"
+            }
+          },
+          "competitors": [
+            {
+              "homeAway": "home",
+              "team": {
+                "id": "151",
+                "location": "East Carolina",
+                "shortDisplayName": "East Carolina",
+                "abbreviation": "ECU"
+              }
+            },
+            {
+              "homeAway": "away",
+              "team": {
+                "id": "2226",
+                "location": "Florida Atlantic",
+                "shortDisplayName": "FAU",
+                "abbreviation": "FAU"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "401862839",
+      "date": "2026-11-28T20:30Z",
+      "week": {
+        "number": 13
+      },
+      "season": {
+        "year": 2026,
+        "type": 2,
+        "slug": "regular-season"
+      },
+      "competitions": [
+        {
+          "id": "401862839",
+          "date": "2026-11-28T20:30Z",
+          "timeValid": true,
+          "status": {
+            "type": {
+              "name": "STATUS_SCHEDULED",
+              "completed": false,
+              "state": "pre"
+            }
+          },
+          "competitors": [
+            {
+              "homeAway": "home",
+              "team": {
+                "id": "58",
+                "location": "South Florida",
+                "shortDisplayName": "South Florida",
+                "abbreviation": "USF"
+              }
+            },
+            {
+              "homeAway": "away",
+              "team": {
+                "id": "2655",
+                "location": "Tulane",
+                "shortDisplayName": "Tulane",
+                "abbreviation": "TULN"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "quotes": [
+    {
+      "Date": "2026-11-27",
+      "Game Key": "2026-11-27|tulane|south florida",
+      "Away Team": "Tulane",
+      "Home Team": "South Florida",
+      "Game Time": "",
+      "Market": "Total",
+      "Selection": "Over",
+      "Source": "ScoresAndOdds",
+      "Snapshot Status": "LIVE",
+      "Side": "Over",
+      "Line": 44.5,
+      "Updated At": "11/27/2026, 11:58:58 PM EST",
+      "Source Kickoff": null
+    },
+    {
+      "Date": "2026-11-27",
+      "Game Key": "2026-11-27|tulane|south florida",
+      "Away Team": "Tulane",
+      "Home Team": "South Florida",
+      "Game Time": "",
+      "Market": "Total",
+      "Selection": "Under",
+      "Source": "ScoresAndOdds",
+      "Snapshot Status": "LIVE",
+      "Side": "Under",
+      "Line": 44.5,
+      "Updated At": "11/27/2026, 11:58:58 PM EST",
+      "Source Kickoff": null
+    },
+    {
+      "Date": "2026-11-28",
+      "Game Key": "2026-11-28|florida atlantic|east carolina",
+      "Away Team": "Florida Atlantic",
+      "Home Team": "East Carolina",
+      "Game Time": "2026-11-28T18:00Z",
+      "Market": "Total",
+      "Selection": "Over",
+      "Source": "ScoresAndOdds",
+      "Snapshot Status": "FINAL_PREGAME",
+      "Side": "Over",
+      "Line": 58.5,
+      "Updated At": "11/28/2026, 12:44:29 PM EST",
+      "Source Kickoff": "2026-11-28T18:00:00.000Z"
+    },
+    {
+      "Date": "2026-11-28",
+      "Game Key": "2026-11-28|florida atlantic|east carolina",
+      "Away Team": "Florida Atlantic",
+      "Home Team": "East Carolina",
+      "Game Time": "2026-11-28T18:00Z",
+      "Market": "Total",
+      "Selection": "Under",
+      "Source": "ScoresAndOdds",
+      "Snapshot Status": "FINAL_PREGAME",
+      "Side": "Under",
+      "Line": 58.5,
+      "Updated At": "11/28/2026, 12:44:29 PM EST",
+      "Source Kickoff": "2026-11-28T18:00:00.000Z"
+    },
+    {
+      "Date": "2026-11-28",
+      "Game Key": "2026-11-28|florida atlantic|east carolina",
+      "Away Team": "Florida Atlantic",
+      "Home Team": "East Carolina",
+      "Game Time": "2026-11-28T18:00Z",
+      "Market": "Spread",
+      "Selection": "Florida Atlantic",
+      "Source": "ScoresAndOdds",
+      "Snapshot Status": "FINAL_PREGAME",
+      "Side": "",
+      "Line": 2.5,
+      "Updated At": "11/28/2026, 12:44:29 PM EST",
+      "Source Kickoff": "2026-11-28T18:00:00.000Z"
+    },
+    {
+      "Date": "2026-11-28",
+      "Game Key": "2026-11-28|florida atlantic|east carolina",
+      "Away Team": "Florida Atlantic",
+      "Home Team": "East Carolina",
+      "Game Time": "2026-11-28T18:00Z",
+      "Market": "Spread",
+      "Selection": "East Carolina",
+      "Source": "ScoresAndOdds",
+      "Snapshot Status": "FINAL_PREGAME",
+      "Side": "",
+      "Line": -2.5,
+      "Updated At": "11/28/2026, 12:44:29 PM EST",
+      "Source Kickoff": "2026-11-28T18:00:00.000Z"
+    }
+  ]
+}

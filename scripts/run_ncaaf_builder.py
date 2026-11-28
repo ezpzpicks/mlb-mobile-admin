@@ -23,6 +23,7 @@ from shared.ncaaf_auto_builder import (
     ASSUMED_ODDS, AUTO_TAB, Database, ET, eligible_markets, match_schedule,
     pair_key, protected_matchup, save_once,
 )
+from shared.ncaaf_schedule_clock import candidate, fetch_scoreboard, resolve_schedule
 from shared.college_market_lines import fetch_covers_markets, missing_schedule_games
 
 
@@ -129,7 +130,20 @@ def run(args):
         markets, skipped = eligible_markets(db.rows("weekly_market_trends", day, compact=True), now)
         for item in skipped:
             emit("skipped", **item)
-        schedule = db.rows("schedule")
+        stored = db.rows("schedule")
+        try:
+            official = fetch_scoreboard(day)
+        except (OSError, ValueError, KeyError) as exc:
+            emit("schedule_unavailable", category="official_date_unavailable", date=day, error=type(exc).__name__)
+            return 1
+        schedule, issues = resolve_schedule(stored, official, day)
+        posted_ids = {str(event.get("id", "")) for event in official}
+        for row in stored:
+            if str(row.get("Game Date", "")) == day and str(row.get("Game ID", "")) not in posted_ids:
+                emit("schedule_resolution", category="not_on_official_date", **candidate(row))
+        for issue in issues:
+            if issue["category"] != "not_scheduled_pregame":
+                emit("schedule_resolution", date=day, **issue)
         protected = [row for tab in (AUTO_TAB, "builder_completed", "bet_tracker") for row in db.rows(tab, day)]
         missing = missing_schedule_games(markets, schedule, protected, now)
         # Legacy manual saves may have only personnel snapshots. Avoid fetching
@@ -144,8 +158,8 @@ def run(args):
         if missing_unbuilt:
             try:
                 fallback, rejected = fetch_covers_markets("NCAAF", now)
-                wanted = {pair_key(game) for game in missing_unbuilt}
-                fallback = [market for market in fallback if market.pair in wanted]
+                wanted = {(pair_key(game), datetime.fromisoformat(game["Game Time"])) for game in missing_unbuilt}
+                fallback = [market for market in fallback if (market.pair, market.kickoff) in wanted]
                 markets.extend(fallback)
                 emit("covers_fallback", requested=len(wanted), found=len(fallback),
                      games=[market.summary() for market in fallback], rejected=len(rejected),
@@ -154,6 +168,9 @@ def run(args):
                                       if pair_key(game) not in {market.pair for market in fallback}])
             except Exception as exc:
                 emit("covers_fallback_unavailable", error=f"{type(exc).__name__}: {exc}")
+        for row in missing_unbuilt:
+            if not any(m.pair == pair_key(row) and m.kickoff == datetime.fromisoformat(row["Game Time"]) for m in markets):
+                emit("pending_market", category="missing_exact_pregame_market", **candidate(row))
         if not markets:
             emit("no_eligible_markets", date=day)
             return 0
@@ -178,9 +195,18 @@ def run(args):
                     continue
                 pending.append((market, game))
             except ValueError as exc:
-                emit("skipped", game=market.summary()["game"], reason=str(exc))
+                related = [row for row in schedule if pair_key(row) == market.pair]
+                if not related:
+                    related = [row for row in stored if pair_key(row) == market.pair and str(row.get("Season")) == str(local.year)]
+                ids = {str(row.get("Game ID")) for row in related}
+                category = ("ambiguous_event_ids" if len(ids) > 1 else "market_kickoff_conflict"
+                            if any(row.get("Verified Schedule") for row in related) and "unique verified" in str(exc)
+                            else "unverified_schedule_identity" if "unique verified" in str(exc) else "ineligible")
+                emit("skipped", game=market.summary()["game"], category=category, date=day,
+                     quote_utc=market.kickoff.astimezone(timezone.utc).isoformat(),
+                     candidates=[candidate(row) for row in related], reason=str(exc))
         emit("plan", date=day, pending=len(pending), mode="commit" if args.commit else "evaluate" if args.evaluate else "plan",
-             games=[market.summary() for market, _ in pending[:args.limit]])
+             games=[{**market.summary(), "schedule":candidate(row)} for market, row in pending[:args.limit]])
         if not pending or not (args.evaluate or args.commit):
             return 0
         builder = prepare_builder(db)
