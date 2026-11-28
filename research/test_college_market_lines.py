@@ -11,7 +11,7 @@ from shared.college_market_lines import (
     parse_covers_markets,
 )
 from shared.ncaaf_auto_builder import eligible_markets, match_schedule, save_once
-from research.test_ncaaf_auto_builder import database, market_rows, save_fixture, NOW as SAO_NOW
+from research.test_ncaaf_auto_builder import database, market_rows, save_fixture, scheduled_event, NOW as SAO_NOW
 
 NOW = datetime(2026, 10, 27, 20, tzinfo=timezone.utc)
 HTML = (Path(__file__).parent / "fixtures/covers_college_2026_10_27.html").read_text()
@@ -88,7 +88,7 @@ def test_pick_em_zero_spread_is_valid():
 
 
 def schedule(markets):
-    return [{"Game ID": str(i + 1), "Season": "2026", "Week": "9", "Away Team": m.away,
+    return [{"Game ID": str(i + 1), "Season": "2026", "Season Type": "regular", "Week": "9", "Away Team": m.away,
              "Home Team": m.home, "Away Classification": "fbs", "Home Classification": "fbs", "Game Time": m.kickoff.isoformat()} for i, m in enumerate(markets)]
 
 
@@ -179,6 +179,7 @@ def test_scheduled_plan_requests_one_slate_only_for_unbuilt_games(monkeypatch, c
         calls.append(sport)
         if network_fails: raise TimeoutError("test timeout")
         return markets, []
+    monkeypatch.setattr(runner, "fetch_scoreboard", lambda _: [scheduled_event(row) for row in schedule(markets)])
     monkeypatch.setattr(runner, "datetime", Clock)
     monkeypatch.setattr(runner, "Database", lambda *_a: FakeDB())
     monkeypatch.setattr(runner, "fetch_covers_markets", load)

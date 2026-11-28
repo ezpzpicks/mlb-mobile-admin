@@ -144,7 +144,8 @@ def fetch_covers_markets(sport, now):
 def missing_schedule_games(markets, schedule, protected, now):
     """Find unsaved scheduled NCAAF games before requesting fallback lines."""
     day = now.astimezone(ET).date().isoformat()
-    covered = {market.pair for market in markets}
+    covered = {(market.pair, market.kickoff) for market in markets}
+    covered_pairs = {pair for pair, _ in covered}
     missing = []
     for row in schedule:
         kickoff = timestamp(row.get("Game Time"))
@@ -152,12 +153,13 @@ def missing_schedule_games(markets, schedule, protected, now):
             continue
         local = kickoff.astimezone(ET)
         placeholder = (local.hour, local.minute, local.second, local.microsecond) == (0, 0, 0, 0)
-        if (not placeholder and kickoff <= now) or str(row.get("Completed", "")).lower() in {"1", "true", "yes"}:
+        if ((row.get("Verified Schedule") or not placeholder) and kickoff <= now) or str(row.get("Completed", "")).lower() in {"1", "true", "yes"}:
             continue
         if not row.get("Game ID") or not row.get("Season") or not row.get("Week") or not all(pair_key(row)):
             continue
         shell = MarketGame(day, row["Away Team"], row["Home Team"], kickoff, now, 0, 0, None, None, "")
-        if shell.pair not in covered and not protected_matchup(shell, row, protected):
+        has_market = (shell.pair, kickoff) in covered if row.get("Verified Schedule") else shell.pair in covered_pairs
+        if not has_market and not protected_matchup(shell, row, protected):
             missing.append(row)
     return missing
 

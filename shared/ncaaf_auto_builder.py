@@ -136,6 +136,12 @@ def eligible_markets(rows, now: datetime, max_age_minutes: int = 90):
             required = [away, home, over, under]
             if not pair[0] or not pair[1] or pair[0] == pair[1] or not all(required):
                 raise ValueError("waiting for both spread sides and both total sides")
+            if any("Source Kickoff" in row for row in required):
+                observed = [timestamp(row.get("Source Kickoff")) for row in required]
+                if not all(observed) or any(clock != timestamp(row.get("Game Time")) for clock, row in zip(observed, required)):
+                    raise ValueError("missing or conflicting exact source market kickoff")
+                if len({row.get("Game Key") for row in required}) != 1 or not home.get("Game Key"):
+                    raise ValueError("conflicting market event keys")
             lines = [number(row.get("Line")) for row in required]
             if any(line is None for line in lines) or abs(lines[0] + lines[1]) > 0.001 or abs(lines[2] - lines[3]) > 0.001 or lines[2] <= 0:
                 raise ValueError("inconsistent or missing market lines")
@@ -197,6 +203,11 @@ class Database:
     def rows(self, dataset: str, day: str | None = None, compact=False):
         q = self.turso._sql_text
         column = "json_remove(payload_json,'$.\"Details JSON\"')" if compact else "payload_json"
+        if compact and dataset == "weekly_market_trends":
+            # Keep only the source clock from the serialized play, never its large chart history.
+            details = """json_extract(payload_json, '$."Details JSON"')"""
+            column = f"""json_set({column}, '$."Source Kickoff"', CASE WHEN json_valid({details})
+                         THEN json_extract({details}, '$.sourceKickoff') END)"""
         sql = f"SELECT {column} AS payload_json FROM dataset_rows WHERE sport='NCAAF' AND dataset={q(dataset)}"
         if day:
             sql += f" AND date_key={q(day)}"
@@ -226,6 +237,8 @@ def match_schedule(market: MarketGame, rows):
         local_kickoff = kickoff.astimezone(ET)
         placeholder = (local_kickoff.hour, local_kickoff.minute,
                        local_kickoff.second, local_kickoff.microsecond) == (0, 0, 0, 0)
+        if row.get("Verified Schedule") and kickoff != market.kickoff:
+            continue
         if not placeholder and abs((kickoff - market.kickoff).total_seconds()) > 30 * 60:
             continue
         if row.get("Game ID") and number(row.get("Season")) and number(row.get("Week")):
