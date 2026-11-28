@@ -435,6 +435,7 @@ def test_flex_entry_point_keeps_live_and_final_closed_and_never_moves_friday_odd
     events=[json.loads(x) for x in capsys.readouterr().out.splitlines()]
     games=next(e["games"] for e in events if e["event"]=="plan")
     assert [(g["game"],g["home_spread"],g["total"]) for g in games]==[("Florida Atlantic @ East Carolina",-2.5,58.5)]
+    assert games[0]["schedule"]["id"]=="401862837"
     assert next(e for e in events if e["event"]=="pending_market")["utc"]=="2026-11-28T20:30:00+00:00"
 
 
@@ -448,6 +449,10 @@ def test_exact_flex_identity_conflicts_midnight_competition_and_duplicates():
     r,issues=resolve_schedule([row,{**row,"Game Time":"TBD"}], [e,e], day)
     assert len(r)==1 and issues[0]["category"]=="schedule_clock_superseded" and r[0]["Game Date"]==day and row["Game Date"]!=day
     c=e["competitions"][0]
+    shell={**e,"competitions":[{**c,"timeValid":False}]}
+    for events in ([shell,e],[e,shell]):
+        got,_=resolve_schedule([row],events,day)
+        assert [x["Game ID"] for x in got]==[e["id"]]
     for rows,events,reason in [
         ([{**row,"Away Team":row["Home Team"],"Home Team":row["Away Team"]}], [e], "ordered_team_conflict"),
         ([{**row,"Game ID":"999"}], [e], "missing_cached_event_id"),

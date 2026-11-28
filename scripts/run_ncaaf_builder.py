@@ -202,7 +202,7 @@ def run(args):
                      quote_utc=market.kickoff.astimezone(timezone.utc).isoformat(),
                      candidates=[candidate(row) for row in related], reason=str(exc))
         emit("plan", date=day, pending=len(pending), mode="commit" if args.commit else "evaluate" if args.evaluate else "plan",
-             games=[market.summary() for market, _ in pending[:args.limit]])
+             games=[{**market.summary(), "schedule":candidate(row)} for market, row in pending[:args.limit]])
         if not pending or not (args.evaluate or args.commit):
             return 0
         builder = prepare_builder(db)

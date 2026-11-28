@@ -56,6 +56,10 @@ def resolve_schedule(stored, events, day):
             if len(teams) != 2 or any(len(s) != 1 for s in sides):
                 decisions.append(("ordered_team_conflict", None))
                 continue
+            team_ids = tuple(str(s[0].get("id") or "") for s in sides)
+            if not all(team_ids) or team_ids[0] == team_ids[1]:
+                decisions.append(("ordered_team_conflict", None))
+                continue
             aliases = [{team_key(s[0].get(k)) for k in ("location","shortDisplayName","abbreviation")} - {""} for s in sides]
             metadata = (number(event.get("season", {}).get("year")), number(event.get("week", {}).get("number")),
                         {2:"regular", 3:"postseason"}.get(event.get("season", {}).get("type")))
@@ -77,7 +81,11 @@ def resolve_schedule(stored, events, day):
                 category = "completed_in_cache"
             else:
                 category = "verified"
-            decisions.append((category, (clock, tuple(s[0].get("id") for s in sides), metadata)))
+            decisions.append((category, (clock, team_ids, metadata)))
+        verified = [d for d in decisions if d[0] == "verified"]
+        if verified:
+            decisions = [d for d in decisions if not (d[0] == "missing_verified_kickoff" and d[1]
+                         and d[1][1:] == verified[0][1][1:])]
         category, identity = decisions[0]
         if any(decision != decisions[0] for decision in decisions):
             category = "conflicting_event_copies"
