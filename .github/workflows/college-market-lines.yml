@@ -4,6 +4,10 @@ on:
     paths:
       - 'shared/college_market_lines.py'
       - 'shared/ncaaf_auto_builder.py'
+      - 'shared/ncaaf_schedule_clock.py'
+      - 'shared/ncaaf_new_fixture.py'
+      - 'research/test_ncaaf_new_fixture.py'
+      - 'research/fixtures/ncaaf_pac12_week13.json'
       - 'shared/cfb_auto_persistence.py'
       - 'scripts/run_ncaaf_builder.py'
       - 'builders/cbb_builder.py'
@@ -15,6 +19,10 @@ on:
     paths:
       - 'shared/college_market_lines.py'
       - 'shared/ncaaf_auto_builder.py'
+      - 'shared/ncaaf_schedule_clock.py'
+      - 'shared/ncaaf_new_fixture.py'
+      - 'research/test_ncaaf_new_fixture.py'
+      - 'research/fixtures/ncaaf_pac12_week13.json'
       - 'shared/cfb_auto_persistence.py'
       - 'scripts/run_ncaaf_builder.py'
       - 'builders/cbb_builder.py'
@@ -34,4 +42,4 @@ jobs:
           python-version: '3.12'
       - run: pip install pandas requests beautifulsoup4 pytest
       - run: python -m py_compile shared/college_market_lines.py shared/ncaaf_auto_builder.py shared/cfb_auto_persistence.py scripts/run_ncaaf_builder.py builders/cbb_builder.py
-      - run: python -m pytest research/test_college_market_lines.py research/test_ncaaf_auto_builder.py -q
+      - run: python -m pytest research/test_college_market_lines.py research/test_ncaaf_auto_builder.py research/test_ncaaf_new_fixture.py -q

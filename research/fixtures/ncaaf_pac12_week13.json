@@ -1,0 +1,122 @@
+[
+  {
+    "id": "401860926",
+    "utc": "2026-11-28T23:00Z",
+    "venue": "Canvas Stadium",
+    "venue_id": "5388",
+    "away": {
+      "team_id": "68",
+      "name": "Boise State",
+      "prior_id": "401860925",
+      "prior_utc": "2026-11-22T02:30Z",
+      "opponent_id": "21",
+      "opponent": "San Diego State",
+      "prior_home": true
+    },
+    "previous_meeting": {
+      "id": "401860911",
+      "date": "2026-11-07T23:00Z",
+      "away": "Boise State",
+      "home": "Colorado State"
+    },
+    "home": {
+      "team_id": "36",
+      "name": "Colorado State",
+      "prior_id": "401860918",
+      "prior_utc": "2026-11-22T00:30Z",
+      "opponent_id": "278",
+      "opponent": "Fresno State",
+      "prior_home": false
+    }
+  },
+  {
+    "id": "401860929",
+    "utc": "2026-11-28T23:30Z",
+    "venue": "Martin Stadium",
+    "venue_id": "3820",
+    "away": {
+      "team_id": "21",
+      "name": "San Diego State",
+      "prior_id": "401860925",
+      "prior_utc": "2026-11-22T02:30Z",
+      "opponent_id": "68",
+      "opponent": "Boise State",
+      "prior_home": false
+    },
+    "previous_meeting": {
+      "id": "401860909",
+      "date": "2026-10-31T23:00Z",
+      "away": "Washington State",
+      "home": "San Diego State"
+    },
+    "home": {
+      "team_id": "265",
+      "name": "Washington State",
+      "prior_id": "401860920",
+      "prior_utc": "2026-11-21T23:00Z",
+      "opponent_id": "326",
+      "opponent": "Texas State",
+      "prior_home": false
+    }
+  },
+  {
+    "id": "401860928",
+    "utc": "2026-11-29T02:30Z",
+    "venue": "Maverik Stadium",
+    "venue_id": "3905",
+    "away": {
+      "team_id": "326",
+      "name": "Texas State",
+      "prior_id": "401860920",
+      "prior_utc": "2026-11-21T23:00Z",
+      "opponent_id": "265",
+      "opponent": "Washington State",
+      "prior_home": true
+    },
+    "previous_meeting": {
+      "id": "401860906",
+      "date": "2026-10-24T23:30Z",
+      "away": "Utah State",
+      "home": "Texas State"
+    },
+    "home": {
+      "team_id": "328",
+      "name": "Utah State",
+      "prior_id": "401860919",
+      "prior_utc": "2026-11-22T03:30Z",
+      "opponent_id": "204",
+      "opponent": "Oregon State",
+      "prior_home": false
+    }
+  },
+  {
+    "id": "401860927",
+    "utc": "2026-11-29T03:00Z",
+    "venue": "Valley Children's Stadium",
+    "venue_id": "3660",
+    "away": {
+      "team_id": "204",
+      "name": "Oregon State",
+      "prior_id": "401860919",
+      "prior_utc": "2026-11-22T03:30Z",
+      "opponent_id": "328",
+      "opponent": "Utah State",
+      "prior_home": true
+    },
+    "previous_meeting": {
+      "id": "401860924",
+      "date": "2026-11-01T03:00Z",
+      "away": "Oregon State",
+      "home": "Fresno State"
+    },
+    "home": {
+      "team_id": "278",
+      "name": "Fresno State",
+      "prior_id": "401860918",
+      "prior_utc": "2026-11-22T00:30Z",
+      "opponent_id": "36",
+      "opponent": "Colorado State",
+      "prior_home": true
+    }
+  }
+]

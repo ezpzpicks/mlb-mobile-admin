@@ -23,7 +23,8 @@ from shared.ncaaf_auto_builder import (
     ASSUMED_ODDS, AUTO_TAB, Database, ET, eligible_markets, match_schedule,
     pair_key, protected_matchup, save_once,
 )
-from shared.ncaaf_schedule_clock import candidate, fetch_scoreboard, resolve_schedule
+from shared.ncaaf_schedule_clock import candidate, fetch_scoreboard
+from shared.ncaaf_new_fixture import resolve_builder_schedule
 from shared.college_market_lines import fetch_covers_markets, missing_schedule_games
 
 
@@ -136,7 +137,7 @@ def run(args):
         except (OSError, ValueError, KeyError) as exc:
             emit("schedule_unavailable", category="official_date_unavailable", date=day, error=type(exc).__name__)
             return 1
-        schedule, issues = resolve_schedule(stored, official, day)
+        schedule, issues = resolve_builder_schedule(stored, official, day, now)
         posted_ids = {str(event.get("id", "")) for event in official}
         for row in stored:
             if str(row.get("Game Date", "")) == day and str(row.get("Game ID", "")) not in posted_ids:

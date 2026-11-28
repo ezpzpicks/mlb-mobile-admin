@@ -489,3 +489,20 @@ def scheduled_event(game):
                              "status":{"type":{"name":"STATUS_SCHEDULED","state":"pre","completed":False}},
                              "competitors":[{"homeAway":side.lower(),"team":{"id":side,"location":game[f"{side} Team"]}}
                                             for side in ("Away","Home")]}]}
+
+
+def test_atomic_rematch_save_preserves_previous_manual_record_and_repeats(database):
+    db, connection, _ = database
+    previous = {"Game ID":"401860924", "Away Team":"Oregon State", "Home Team":"Fresno State", "Actual Home":24}
+    insert_existing(connection, "daily_slate", previous, game_key=previous["Game ID"])
+    builder, result, _ = save_fixture()
+    market = MarketGame("2026-11-28", "Oregon State", "Fresno State", timestamp("2026-11-29T03:00Z"),
+                        timestamp("2026-11-29T02:35Z"), -1.5, 59, None, None, "fixture")
+    result["game"].update({"Game ID":"401860927", "Away Team":market.away, "Home Team":market.home,
+                           "Game Date":market.date, "Game Time":market.kickoff.isoformat()})
+    assert save_once(db, builder, result, market, now=market.captured)
+    assert not save_once(db, builder, result, market, now=market.captured)
+    assert [(key, json.loads(p)["Game ID"]) for key,p in connection.execute(
+        "SELECT game_key,payload_json FROM dataset_rows WHERE dataset='daily_slate' ORDER BY game_key"
+    )] == [("401860924","401860924"), ("401860927","401860927")]
+    assert json.loads(connection.execute("SELECT payload_json FROM dataset_rows WHERE game_key='401860924'").fetchone()[0]) == previous
