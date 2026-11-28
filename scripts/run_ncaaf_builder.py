@@ -23,7 +23,8 @@ from shared.ncaaf_auto_builder import (
     ASSUMED_ODDS, AUTO_TAB, Database, ET, eligible_markets, match_schedule,
     pair_key, protected_matchup, save_once,
 )
-from shared.ncaaf_schedule_clock import candidate, fetch_scoreboard, resolve_schedule
+from shared.ncaaf_schedule_clock import candidate, fetch_scoreboard
+from shared.ncaaf_new_fixture import resolve_builder_schedule
 from shared.college_market_lines import fetch_covers_markets, missing_schedule_games
 
 
@@ -81,6 +82,7 @@ def ratings_for_week(builder, season, week, db, commit):
 
 def compute(builder, schedule, market, ratings):
     import pandas as pd
+    from math import isfinite
     from builders import cfb_covers
     for kind in ("starters", "injuries"):
         cfb_covers._pending(builder, kind).clear()
@@ -94,19 +96,31 @@ def compute(builder, schedule, market, ratings):
         game[column] = ASSUMED_ODDS
     game = pd.Series(game, dtype=object)
     season, week = int(float(game["Season"])), int(float(game["Week"]))
+    recovered = schedule.get("New Verified Fixture") is True
     personnel = {}
     for side in ("away", "home"):
         team = game[f"{side.title()} Team"]
+        if recovered and sum(ratings["Team"].map(builder._canonical_team_name) == builder._canonical_team_name(team)) != 1:
+            raise ValueError(f"New fixture requires a unique weekly rating for {team}")
         rating = builder._rating_row_for_game(ratings, team, game.get(f"{side.title()} Classification"))
         personnel[side] = builder.default_personnel(team, rating, season, week, str(game["Game ID"]), live_candidate=True)
+        if recovered and getattr(personnel[side], "_covers_personnel_ready", False) is not True:
+            raise ValueError(f"New fixture requires verified starters/injuries for {team}")
     environment = builder.build_environment(game, season)
-    return builder.evaluate_game(
+    # Match the interactive builder's same-day outdoor weather gate before admitting a new ID.
+    if recovered and not any(mark in str(environment.roof).lower() for mark in ("indoor", "dome", "closed")):
+        if not all(isfinite(float(getattr(environment, field))) for field in ("temperature", "wind", "precipitation_probability")):
+            raise ValueError("New outdoor fixture requires a complete weather forecast")
+    result = builder.evaluate_game(
         game, ratings, personnel["away"], personnel["home"], environment,
         market.home_spread, market.total, 0, 0,
         {"spread": True, "total": True, "moneyline": False},
         home_spread_odds=ASSUMED_ODDS, away_spread_odds=ASSUMED_ODDS,
         total_over_odds=ASSUMED_ODDS, total_under_odds=ASSUMED_ODDS,
     )
+    if recovered and result["projection"].get("matchup_projection_applied") is not True:
+        raise ValueError("New fixture requires the current native matchup projection")
+    return result
 
 
 def run(args):
@@ -136,7 +150,7 @@ def run(args):
         except (OSError, ValueError, KeyError) as exc:
             emit("schedule_unavailable", category="official_date_unavailable", date=day, error=type(exc).__name__)
             return 1
-        schedule, issues = resolve_schedule(stored, official, day)
+        schedule, issues = resolve_builder_schedule(stored, official, day, now)
         posted_ids = {str(event.get("id", "")) for event in official}
         for row in stored:
             if str(row.get("Game Date", "")) == day and str(row.get("Game ID", "")) not in posted_ids:
