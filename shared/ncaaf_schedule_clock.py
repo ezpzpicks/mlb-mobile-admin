@@ -17,10 +17,10 @@ def utc_clock(value):
 
 def fetch_scoreboard(day):
     url = ("https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard"
-           f"?dates={day.replace('-', '')}&groups=80&limit=1000")
+           f"?dates={day.replace('-', '')}&groups=80&limit=200")
     with urlopen(url, timeout=10) as response:
         events = json.load(response)["events"]
-    if not isinstance(events, list):
+    if not isinstance(events, list) or len(events) >= 200:
         raise ValueError("invalid scoreboard")
     return events
 
