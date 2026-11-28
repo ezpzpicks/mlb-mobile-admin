@@ -112,3 +112,30 @@ def test_missing_event_cannot_leave_ambiguous_cached_twin_selectable():
               "Game Time":f["utc"], "Game Date":DAY, "Season":2026, "Week":13, "Season Type":"regular"}
     rows, issues = resolve_builder_schedule([stored], [event,other], DAY, NOW, lambda *_:pytest.fail())
     assert not rows and any(e["category"] == "ambiguous_event_ids" for e in issues)
+
+
+@pytest.mark.parametrize("missing", [None, "rating", "personnel", "weather", "native"])
+def test_new_fixture_uses_the_scheduled_compute_entry_point(missing):
+    from types import SimpleNamespace
+    import pandas as pd
+    from scripts.run_ncaaf_builder import compute
+    f = FIXTURES[-1]
+    old, event, schools = inputs(f)
+    row = resolve_builder_schedule([old], [event], DAY, NOW, lambda school,*_: schools[school])[0][0]
+    market = MarketGame(DAY,row["Away Team"],row["Home Team"],utc_clock(f["utc"]),NOW,-1.5,59,None,None,"test")
+    teams = [market.away, market.home]
+    builder = SimpleNamespace(
+        st=SimpleNamespace(session_state={}), _canonical_team_name=str,
+        _rating_row_for_game=lambda *args:{}, default_personnel=lambda *args,**kw:SimpleNamespace(_covers_personnel_ready=missing!="personnel"),
+        build_environment=lambda *args:SimpleNamespace(roof="Outdoor/Unknown",temperature=50,wind=3,
+                                                       precipitation_probability=float("nan") if missing=="weather" else 0.1))
+    def evaluate(game, *args, **kwargs):
+        assert game["Game ID"] == f["id"] and game["Total"] == 59 and game["Home Spread"] == -1.5
+        return {"projection":{"matchup_projection_applied":missing!="native"}}
+    builder.evaluate_game = evaluate
+    ratings = pd.DataFrame({"Team":teams[:1] if missing=="rating" else teams})
+    if missing:
+        with pytest.raises(ValueError, match="New .*fixture"):
+            compute(builder,row,market,ratings)
+    else:
+        assert compute(builder,row,market,ratings)["projection"]["matchup_projection_applied"]

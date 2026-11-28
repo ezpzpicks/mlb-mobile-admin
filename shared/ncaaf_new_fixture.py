@@ -156,6 +156,7 @@ def resolve_builder_schedule(stored, official, day, now, get_team=fetch_team_sch
             issue["category"] = "new_fixture_unavailable"
             issue["reason"] = str(exc) if type(exc) is ValueError else type(exc).__name__
             continue
+        confirmed[0]["New Verified Fixture"] = True
         schedule.extend(confirmed)
         issue["category"] = "new_fixture_verified"
         issue["source"] = "ESPN dated scoreboard and both team season schedules"
