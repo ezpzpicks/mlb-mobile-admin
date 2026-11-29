@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from builders.nfl_automation import ET, checked_depth, compute, environment, fetch_depth, game_market, input_identity, normalize_game, phase_for_game, weekly_inputs
+from builders.nfl_automation import ET, checked_depth, compute, environment, fetch_depth, game_market, input_identity, normalize_game, phase_for_game, preview_matches_flex_clock, weekly_inputs
 from builders.nfl_rotowire_props import SourceError, apply_quotes, fetch_inactives, fetch_props
 from shared.ncaaf_auto_builder import timestamp
 from shared.nfl_auto_storage import NflDatabase, POLICY, records, save_run, upsert_results, publish_saved_early_props
@@ -130,10 +130,12 @@ def run(args):
             if not games:
                 raise SourceError("No upcoming NFL schedule matchup was available for the deployment trial.")
         previous = db.runs(str(local.date()))
-        preview_ready = {str(r.get("Game ID")) for r in db.rows("game_previews", str(local.date()))
-                         if r.get("Spread Model Version") == SPREAD_VERSION and r.get("Total Model Version") == TOTAL_VERSION}
+        previews = {}
+        for row in db.rows("game_previews", str(local.date())):
+            if row.get("Spread Model Version") == SPREAD_VERSION and row.get("Total Model Version") == TOTAL_VERSION:
+                previews.setdefault(str(row.get("Game ID")), []).append(row)
         plan = [(g, "early" if args.next_game else phase_for_game(g, now, previous,
-                 game_preview_ready=str(g["Game ID"]) in preview_ready)) for g in games]
+                 game_preview_ready=preview_matches_flex_clock(g, previews.get(g["Game ID"], ())))) for g in games]
         plan = [(g, phase) for g, phase in plan if phase]
         emit("plan", mode="evaluate" if args.evaluate else "commit" if args.commit else "plan", games=[{"game_id": g["Game ID"], "game": f"{g['Away Team']} @ {g['Home Team']}", "kickoff": g["Game Time"], "phase": phase} for g, phase in plan])
         if not (args.evaluate or args.commit):
