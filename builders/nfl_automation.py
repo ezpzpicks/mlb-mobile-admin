@@ -23,6 +23,42 @@ ET = ZoneInfo("America/New_York")
 # A 75-minute window misses the :37 run for a 1 PM kickoff and waits until :07.
 PREGAME_WINDOW_MINUTES = 90
 
+# Official 2026 Week 12 flex, not a blanket weekday/time remapping. Require
+# exact native ID, ordered teams, season, week, date and one of the two known
+# kickoff instants. Source: https://www.nfl.com/news/week-12-schedule-change
+_WEEK_12_FLEX = {
+    "2026_12_TEN_JAX": ("TEN", "JAX", "16:05", "13:00"),
+    "2026_12_NE_LAC": ("NE", "LAC", "20:20", "16:05"),
+    "2026_12_LV_CLE": ("LV", "CLE", "13:00", "20:20"),
+}
+_WEEK_12_FLEX_DATE = "2026-11-29"
+
+
+def reconcile_flex(game, kickoff):
+    fixture = _WEEK_12_FLEX.get(game["Game ID"])
+    if fixture is None:
+        return kickoff
+    away, home, stale, official = fixture
+    if (game["Away Team"], game["Home Team"], game["Season"], game["Week"], game["Date"]) != (
+            away, home, 2026, 12, _WEEK_12_FLEX_DATE):
+        raise SourceError("NFL flex kickoff identity disagrees with the verified fixture.")
+    stale_at, official_at = (
+        datetime.fromisoformat(f"{_WEEK_12_FLEX_DATE}T{value}:00").replace(tzinfo=ET)
+        for value in (stale, official)
+    )
+    if kickoff not in (stale_at, official_at):
+        raise SourceError("NFL flex kickoff is neither the known prior nor the verified league time.")
+    game["Verified Flex"] = True
+    return official_at
+
+
+def preview_matches_flex_clock(game, rows):
+    # These are *saved* preview clocks: do not normalize/reconcile them or
+    # stale legacy builds would be mistaken for the corrected preview.
+    if not game.get("Verified Flex"):
+        return bool(rows)
+    return any(timestamp(r.get("Game Time")) == timestamp(game["Game Time"]) for r in rows)
+
 
 def normalize_game(row):
     game = dict(row)
@@ -38,6 +74,7 @@ def normalize_game(row):
         "Season": int(float(row["Season"])), "Week": int(float(row["Week"])), "Game ID": str(row["Game ID"])})
     if game["Away Team"] == game["Home Team"] or not game["Game ID"]:
         raise SourceError("Invalid NFL schedule identity.")
+    game["Game Time"] = reconcile_flex(game, kickoff).isoformat()
     return game
 
 
