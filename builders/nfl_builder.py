@@ -152,7 +152,7 @@ PROP_PROJECTION_COLUMNS = [
     "Projected Dropbacks", "Expected Sacks", "Projected Pass Attempts", "Projected Rush Attempts",
     "Projected Routes", "Route Participation", "Targets Per Route", "Projected Player Attempts",
     "Projected Completions", "Projected Targets", "Projected Receptions", "Efficiency", "Line Source", "Confluence",
-    "Model Version", "Notes",
+    "Model Version", "Notes", "Matchup Research", "Matchup Research Version", "Matchup Summary", "Matchup Verdict",
 ]
 
 PROP_TRACKER_COLUMNS = PROP_PROJECTION_COLUMNS + [
@@ -458,7 +458,7 @@ PBP_REQUIRED_COLUMNS = [
     "run_location", "run_gap", "interception", "fumble_lost", "sack", "qb_hit",
     "qb_scramble", "designed_run", "touchdown", "yardline_100", "shotgun", "no_huddle",
     "passer_player_id", "passer_player_name", "receiver_player_id", "receiver_player_name",
-    "rusher_player_id", "rusher_player_name",
+    "rusher_player_id", "rusher_player_name", "no_play", "play_type", "qb_kneel",
 ]
 PLAYER_STATS_REQUIRED_COLUMNS = [
     "season", "season_type", "week", "game_id", "opponent_team",
@@ -471,7 +471,7 @@ PLAYER_STATS_REQUIRED_COLUMNS = [
     "rushing_first_downs", "rushing_fumbles_lost",
     "targets", "receptions", "receiving_epa", "receiving_yards", "receiving_tds",
     "receiving_air_yards", "receiving_yards_after_catch", "receiving_first_downs",
-    "target_share", "air_yards_share", "wopr", "racr",
+    "target_share", "air_yards_share", "wopr", "racr", "fantasy_points_ppr",
 ]
 
 SNAP_REQUIRED_COLUMNS = [
@@ -4513,6 +4513,11 @@ def _build_game_prop_rows(
         expected_team_tds = _team_touchdown_context(
             profiles, team, rating, opponent_rating, pregame_team_total
         )["expected_team_tds"]
+        from builders.nfl_prop_matchup_research import game_context
+        research_game = game_context(team, opponent, home_away, lineup,
+            home_lineup if home_away == "Away" else away_lineup, projection, market_total, home_spread)
+        for item in team_rows:
+            item["_matchup_game_context"] = research_game
         rows.extend(_normalize_team_anytime_td_rows(team_rows, expected_team_tds))
     return pd.DataFrame(rows)
 
@@ -4732,9 +4737,14 @@ def _prop_rows_for_storage(
             "Game": game, "Model Version": MODEL_VERSION, "Notes": notes,
         })
         item.pop("_sd", None)
-        item.pop("_play_probability", None)
         item.pop("Track", None)
         rows.append(item)
+    from builders.nfl_prop_matchup_research import attach_rows
+    import sys
+    attach_rows(sys.modules[__name__], rows, season, week)
+    for item in rows:
+        item.pop("_play_probability", None)
+        item.pop("_matchup_game_context", None)
     return rows
 
 
