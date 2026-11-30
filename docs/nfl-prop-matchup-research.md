@@ -42,7 +42,16 @@ This release saves and displays the reasoning/research review. It does not chang
 the fitted projections, grade thresholds, official qualification, prices, manual
 EZPZ selection or posting workflow. An observed favorable matchup does not itself
 make a prop a qualified bet. Any new predictive weights/gates require separate
-evaluation. Reports record the source period and observation time. Weekly cache
-keys include the research version; compact summaries are reused across games.
+evaluation. Reports record the source period and observation time. The optional
+research cache is versioned independently of the core forecast cache. A matchup
+source or report-generation failure does not block a regular model save, and its
+limited report explicitly identifies unavailable evidence.
+
+Version 2 reports bind to the exact saved prop decision: game ID and kickoff,
+line, pick, odds, projection, phase, build time and quote observation time.
+Automated rows and archives get authoritative timestamps at their atomic save.
+Manual rows do not invent missing timestamps. Old v1 reports are not rebound to
+new rows. An archive restore retains a report only when its original decision
+fields still match.
 
 Validation: `python -m pytest research/test_nfl_prop_matchup_research.py research/test_nfl_automation.py -q`.

@@ -455,3 +455,124 @@ def test_large_archives_are_compressed_and_planning_reads_only_metadata(database
     assert len(raw) < len(json.dumps(result)) / 2
     assert db.run_payload(game()["Game ID"], "early")["large_evidence"] == result["large_evidence"]
     assert "payload_json" not in db.runs(game()["Date"])[(game()["Game ID"], "early")]
+
+
+
+def test_optional_prop_research_outage_preserves_core_cache_and_retries(database, monkeypatch):
+    from builders import nfl_automation as auto, nfl_prop_matchup_research as research, nfl_slot_matchups as slots
+
+    db, _ = database
+    frame = pd.DataFrame([{"week": 6}])
+    monkeypatch.setattr(research, "CACHE", {})
+    monkeypatch.setattr(slots, "_slot_history", lambda *_: frame)
+    counter = {"research": 0, "core": 0}
+
+    def load(*_):
+        counter["research"] += 1
+        if counter["research"] == 1:
+            raise RuntimeError("Optional charting temporarily unavailable")
+        return {"season": 2035, "throughWeek": 6, "missing": []}
+
+    def ratings(*_):
+        counter["core"] += 1
+        return frame
+
+    monkeypatch.setattr(research, "load_context", load)
+    builder = SimpleNamespace(MODEL_VERSION="fixture", HOME_FIELD_LOOKBACK_SEASONS=1,
+        _build_automated_ratings=ratings, _ratings_quality=lambda _: {"valid": True},
+        _load_player_stats_season=lambda _: frame, _blended_player_profiles=lambda *_: frame,
+        _defense_position_profiles=lambda *_: frame, _blend_player_values=lambda *_: {},
+        _schedule_for_season=lambda _, **kwargs: frame)
+    events = []
+    on_event = lambda name, **kwargs: events.append(name)
+
+    first = auto.weekly_inputs(builder, db, 2035, 7, now=NOW, commit=True, on_event=on_event)
+    assert not first["profiles"].empty
+    assert first["prop_research"]["unavailable"]
+    assert db.cached(first["input_cache_key"]) is not None
+    assert db.cached(f"prop-research:{research.VERSION}:2035:7") is None
+    assert "prop_matchup_research_unavailable" in events
+    stored_builder, result = sample_result()
+    # Even a research outage still emits a bound limited report and the core
+    # projection, through the existing real SQLite atomic writer.
+    result["props"][0]["Projection"] = 219
+    monkeypatch.setattr(research, "load_context", lambda *_: research.CACHE[(2035, 7)])
+    research.attach_rows(stored_builder, result["props"], 2035, 7)
+    assert save_run(db, stored_builder, result, game(), "pregame", NOW)
+    prop = db.rows("prop_projections")[0]
+    assert prop["Projection"] == "219"
+    assert json.loads(prop["Matchup Research"])["verdict"] == "limited"
+
+    monkeypatch.setattr(research, "load_context", load)
+    second = auto.weekly_inputs(builder, db, 2035, 7, now=NOW+timedelta(minutes=1), commit=True, on_event=on_event)
+    third = auto.weekly_inputs(builder, db, 2035, 7, now=NOW+timedelta(minutes=2), commit=True, on_event=on_event)
+    assert first["input_observed_at"] == second["input_observed_at"] == third["input_observed_at"]
+    assert second["prop_research"] == third["prop_research"]
+    assert not second["prop_research"].get("unavailable")
+    assert counter == {"research": 2, "core": 1}
+
+
+def test_research_binds_exact_saved_preview_final_tracker_and_archive(database, monkeypatch):
+    from builders import nfl_prop_matchup_research as research
+
+    db, _ = database
+    builder, result = sample_result()
+    g = game()
+    for row in [*result["props"], *result["prop_tracker"]]:
+        row.update({"Team": "PIT", "Opponent": "NO", "Position": "QB",
+                    "Projection": 220, "Pick Odds": -115, "Pick": "Over 200"})
+    monkeypatch.setattr(research, "load_context", lambda *_: {"season": 2035, "throughWeek": 6})
+    research.attach_rows(builder, result["props"], 2035, 7)
+    research.attach_rows(builder, result["prop_tracker"], 2035, 7)
+    for phase, datasets in (("early", ("prop_previews",)),
+                            ("pregame", ("prop_projections", "prop_tracker"))):
+        assert save_run(db, builder, copy.deepcopy(result), g, phase, NOW)
+        for dataset in datasets:
+            stored = db.rows(dataset)[0]
+            report = json.loads(stored["Matchup Research"])
+            assert report["decision"] == research.decision_identity(stored)
+            assert report["decision"]["Build Phase"] == phase
+            assert report["decision"]["Game Time"] == g["Game Time"]
+            assert report["decision"]["Build At"] == report["decision"]["Quote Observed At"] == NOW.isoformat()
+        archive = db.run_payload(g["Game ID"], phase)["props"][0]
+        assert json.loads(archive["Matchup Research"])["decision"] == research.decision_identity(archive)
+
+
+def test_changed_line_cannot_rebind_report_during_save(database, monkeypatch):
+    from builders import nfl_prop_matchup_research as research
+
+    db, _ = database
+    builder, result = sample_result()
+    monkeypatch.setattr(research, "load_context", lambda *_: {"season": 2035, "throughWeek": 6})
+    research.attach_rows(builder, result["props"], 2035, 7)
+    result["props"][0].update({"Market Line": 230, "Pick": "Under 230"})
+
+    assert save_run(db, builder, result, game(), "pregame", NOW)
+    stored = db.rows("prop_projections")[0]
+    assert stored["Market Line"] == "230" and stored["Pick"] == "Under 230"
+    assert not stored["Matchup Research"]
+
+
+
+@pytest.mark.parametrize("rescheduled", [False, True])
+def test_archived_v2_preview_does_not_rebind_on_reschedule(database, monkeypatch, rescheduled):
+    from builders import nfl_prop_matchup_research as research
+
+    db, _ = database
+    builder, result = sample_result()
+    result["props"][0].update({"Projection": 220, "Pick": "Over 200", "Pick Odds": -115})
+    monkeypatch.setattr(research, "load_context", lambda *_: {"season": 2035, "throughWeek": 6})
+    research.attach_rows(builder, result["props"], 2035, 7)
+    original_game = game()
+    assert save_run(db, builder, result, original_game, "early", NOW)
+    with db.writes():
+        db.query("DELETE FROM dataset_rows WHERE dataset='prop_previews'")
+    later = NOW + timedelta(minutes=5)
+    publish_game = game(NOW + timedelta(hours=6)) if rescheduled else original_game
+    assert publish_saved_early_props(db, builder, [publish_game], db.runs(original_game["Date"]), later) == 1
+    prop = db.rows("prop_previews")[0]
+    assert prop["Market Line"] == "200" and prop["Build At"] == NOW.isoformat()
+    if rescheduled:
+        assert prop["Matchup Research"] == ""
+    else:
+        assert json.loads(prop["Matchup Research"])["decision"] == research.decision_identity(prop)

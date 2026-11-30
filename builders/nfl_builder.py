@@ -4514,8 +4514,11 @@ def _build_game_prop_rows(
             profiles, team, rating, opponent_rating, pregame_team_total
         )["expected_team_tds"]
         from builders.nfl_prop_matchup_research import game_context
-        research_game = game_context(team, opponent, home_away, lineup,
-            home_lineup if home_away == "Away" else away_lineup, projection, market_total, home_spread)
+        try:
+            research_game = game_context(team, opponent, home_away, lineup,
+                home_lineup if home_away == "Away" else away_lineup, projection, market_total, home_spread)
+        except Exception:
+            research_game = {"unavailable": True}
         for item in team_rows:
             item["_matchup_game_context"] = research_game
         rows.extend(_normalize_team_anytime_td_rows(team_rows, expected_team_tds))
