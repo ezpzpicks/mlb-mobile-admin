@@ -251,7 +251,8 @@ def checked_depth(depth, game, inactives, now):
 
 def weekly_inputs(builder, db, season, week, *, now, commit, on_event):
     from builders import nfl_slot_matchups as slots
-    key = f"weekly:{builder.MODEL_VERSION}:{SPREAD_VERSION}:{season}:{week}"
+    from builders import nfl_prop_matchup_research as prop_research
+    key = f"weekly:{builder.MODEL_VERSION}:{SPREAD_VERSION}:{prop_research.VERSION}:{season}:{week}"
     cached = db.cached(key)
     if cached and timedelta(0) <= now - datetime.fromisoformat(cached[0]) <= timedelta(hours=36):
         data = cached[1]
@@ -271,6 +272,7 @@ def weekly_inputs(builder, db, season, week, *, now, commit, on_event):
             "defense_profiles": records(builder._defense_position_profiles(season, week)),
             "player_values": builder._blend_player_values(season, week),
             "slot_history": records(slots._slot_history(builder, season, max(0, week - 1))),
+            "prop_research": prop_research.load_context(builder, season, week),
             "schedules": {str(y): records(builder._schedule_for_season(y)) for y in range(season - builder.HOME_FIELD_LOOKBACK_SEASONS, season + 1)}}
         if not data["profiles"] or not data["defense_profiles"]:
             raise SourceError("NFL player or opponent profiles are unavailable.")
@@ -280,6 +282,7 @@ def weekly_inputs(builder, db, season, week, *, now, commit, on_event):
     builder._load_player_stats_season = lambda year: pd.DataFrame(data["stats"][str(year)]) if str(year) in data["stats"] else stats_loader(year)
     builder._schedule_for_season = lambda year, refresh=False: pd.DataFrame(data["schedules"][str(year)]) if str(year) in data["schedules"] else schedule_loader(year, refresh=refresh)
     slots._HISTORY_CACHE[(season, max(0, week - 1))] = pd.DataFrame(data["slot_history"], columns=["season", "week", "team", "opponent", "slot", "player", "market", "actual"])
+    prop_research.CACHE[(int(season), int(week))] = data["prop_research"]
     return {**data, "input_cache_key": key, "input_observed_at": input_observed_at, "ratings": pd.DataFrame(data["ratings"]), "profiles": pd.DataFrame(data["profiles"]), "defense_profiles": pd.DataFrame(data["defense_profiles"])}
 
 
@@ -415,6 +418,9 @@ def compute(builder, game, market, weekly, depth, props, *, now, phase, depth_at
     for kind, values in selections.items():
         slate.update({f"{kind} {k}": round(v, 4) if k == "Probability" else v for k, v in values.items()})
     base = builder._build_game_prop_rows(game["Away Team"], game["Home Team"], lineups["Away"], lineups["Home"], weekly["profiles"], weekly["defense_profiles"], ratings["Away"], ratings["Home"], projection, weather_adjustment, market_total=market.total, home_spread=market.home_spread)
+    if "_matchup_game_context" in base:
+        for context in base["_matchup_game_context"]:
+            context["weather"] = weather
     quoted, matched = apply_quotes(base, game, props, now=now)
     evaluated = builder._evaluate_prop_rows(quoted)
     # Keep availability outside the market-grade formula; an unconfirmed player
