@@ -49,13 +49,13 @@ def live_inputs(state, *, ui):
                     format_func=lambda k: f"{choices[k]['away']['name']} at {choices[k]['home']['name']} · {timestamp(choices[k]['tipoff'], 'tipoff').astimezone(ET):%I:%M %p ET}")
                 if st.button("Prepare live matchup with RotoWire lineups", key="nba_prepare_live"):
                     try:
-                        from builders.nba_rotowire import fetch_rotowire_lineups, prepare_rotowire_package
+                        from builders.nba_rotowire import fetch_rotowire_lineups, prepare_current_rotowire_package
                         from builders.nba_ratings import validate_bundle
                         bundle = state.get("ratings") or json.loads((ROOT / "research/nba_results_2025_26/nba_ratings.json").read_text())
                         validate_bundle(bundle)
                         inputs = fetch_matchup_inputs(choices[gid])
                         report = fetch_rotowire_lineups(day=day)
-                        package = prepare_rotowire_package(bundle, inputs, report, as_of=datetime.now(timezone.utc))
+                        package = prepare_current_rotowire_package(bundle, inputs, report, clock=lambda: datetime.now(timezone.utc))
                         from builders.nba_market import apply_market, read_market_rows
                         package = apply_market(package, read_market_rows(day), choices[gid], datetime.now(timezone.utc))
                         state.update(package=package, result=None, ratings=bundle, rotowire_report=report,

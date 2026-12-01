@@ -112,6 +112,19 @@ def automated_package(package, phase):
     if rotowire:
         from builders.nba_rotowire import validate_rotowire_package
         validate_rotowire_package(output, as_of=output["context"]["as_of"])
+        live = output["live_provenance"]
+        for side, recovered in live.get("return_evidence", {}).items():
+            # A box rejected in the ordinary window can establish a post-return
+            # workload. A pre-absence box alone cannot settle a current injury limitation.
+            window_ids = {item["game_id"] for item in live["recent"][side]["rejected"]}
+            roster = {row["espn_athlete_id"]: row for row in live["minute_audit"][side]}
+            statuses = {p["player_id"]: p["status"] for p in output["scenarios"][0][side]["players"]}
+            for eid, proof in recovered.items():
+                player = roster[eid]
+                if (proof["final"]["game_id"] not in window_ids
+                        and statuses[player["player_id"]] in {"PROBABLE", "QUESTIONABLE", "DAY_TO_DAY"}):
+                    raise InputError(f"{player['name']}: only pre-absence minutes are available for this "
+                                     "injury-listed starter; review today's workload/limit before locking.")
     if expected:
         if output.get("injury_provenance") or output["availability_provenance"].get("injury_verified") is not False:
             raise InputError("Expected rotations cannot claim injury verification.")

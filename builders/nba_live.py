@@ -178,7 +178,7 @@ def _minutes(value):
     return number(value, "box-score minutes")
 
 
-def checked_box_minutes(payload: dict, game: dict) -> dict:
+def checked_box_minutes(payload: dict, game: dict, *, team_id=None) -> dict:
     """Accept full, score-reconciled boxes; normalize overtime to 240 minutes."""
     if not game["completed"] or game["status"] != "STATUS_FINAL":
         raise InputError("Recent minutes require a completed regular-season game.")
@@ -186,6 +186,8 @@ def checked_box_minutes(payload: dict, game: dict) -> dict:
     expected_minutes = 240 + max(0, game["period"] - 4) * 25
     for side in ("away", "home"):
         tid = game[side]["espn_team_id"]
+        if team_id is not None and tid != team_id:
+            continue
         boxes = [t for t in payload["boxscore"]["players"] if str(t["team"]["id"]) == tid]
         if len(boxes) != 1 or len(boxes[0]["statistics"]) != 1:
             raise InputError("Ambiguous NBA team box score.")

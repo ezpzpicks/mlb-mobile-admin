@@ -23,7 +23,15 @@ rotation; QUESTIONABLE/PROBABLE remain explicit conditional IN assumptions with
 single-player sensitivity checks. The 'May Not Play' heading alone never means
 OUT. Bench players stay in the rotation and unlisted availability stays UNKNOWN.
 Minutes retain the existing prior-game/historical evidence and capped 240-minute
-allocation. A listed starter without minute evidence requires manual review.
+allocation. Only a starter whose ordinary weight is zero can receive a recovery
+weight. The builder checks the latest positive appearance for the same ESPN
+athlete on the same team in a completed regular-season game, searching up to
+24 team games within 45 days. The scheduled event and final must agree, and
+that team's points and minutes must reconcile. The original zero weight,
+prior box and source clocks remain in the forecast. If the only evidence
+predates the ordinary window and the returning starter is still injury-listed,
+the admin can review the prior, enter a verified workload limit and rebalance
+the rotation. The unattended builder leaves the game pending in that case.
 
 Expected and confirmed starters remain distinct. A hypothetical starter-OUT
 scenario cannot claim that its replacement five is confirmed. These public

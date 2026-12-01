@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup
 from builders.nba_injuries import _team_key, name_key
 from builders.nba_live import allocate_minutes, digest, prepare_live_package
 from builders.nba_model import InputError, timestamp
+from builders.nba_return_minutes import MissingStarterMinutes, fetch_return_evidence, return_weight
 
 URL = "https://www.rotowire.com/basketball/nba-lineups.php"
 SCHEMA = "nba-rotowire-lineups-html-v1"
@@ -219,9 +220,27 @@ def apply_rotowire_report(package, report, *, as_of):
             mapped[ids[0]] = row
         starters = {pid for pid, row in mapped.items() if row["player_id"] in source["starters"]}
         plan = output["scenarios"][0][side]
-        evidence = {p["player_id"]: p["weight"] for p in output["live_provenance"]["minute_audit"][side]}
-        if any(evidence.get(pid, 0) <= 0 for pid in starters):
-            raise InputError("A RotoWire starter has no checked minute evidence; review replacement minutes before building.")
+        if len(starters) != 5 or any(mapped[pid]["status"] in {"OUT", "DOUBTFUL"} for pid in starters):
+            raise InputError("RotoWire needs five distinct eligible starters on the current roster.")
+        rows = output["live_provenance"]["minute_audit"][side]
+        returns = output["live_provenance"].get("return_evidence", {}).get(side, {})
+        resolved = set()
+        for entry in rows:
+            pid, eid = entry["player_id"], entry["espn_athlete_id"]
+            if pid not in starters or entry.get("ordinary_weight", entry["weight"]) > 0:
+                continue
+            if eid not in returns:
+                raise MissingStarterMinutes(side, entry)
+            proof = returns[eid]
+            weight = return_weight(proof, game, side, entry, package["context"]["as_of"])
+            if weight <= 0:
+                raise InputError("Return evidence contains no played minutes for the current starter.")
+            entry.update(weight=weight, ordinary_weight=0.0, basis="Latest checked positive same-team appearance "
+                         + proof["final"]["game_id"] + "; conditional on playing")
+            resolved.add(eid)
+        if resolved != set(returns):
+            raise InputError("Return evidence no longer matches the current starters and rotation.")
+        evidence = {p["player_id"]: p["weight"] for p in rows}
         weights = {}
         current = set(identities.values())
         for player in plan["players"]:
@@ -249,7 +268,24 @@ def apply_rotowire_report(package, report, *, as_of):
 
 def prepare_rotowire_package(bundle, inputs, report, *, as_of):
     base = prepare_live_package(bundle, inputs, None, as_of=as_of, availability_mode="expected_rotation")
+    if inputs.get("return_evidence"):
+        base["live_provenance"]["return_evidence"] = deepcopy(inputs["return_evidence"])
     return apply_rotowire_report(base, report, as_of=as_of)
+
+
+def prepare_current_rotowire_package(bundle, inputs, report, *, clock):
+    """Acquire missing evidence before stamping the projection. Replays use no network."""
+    inputs = deepcopy(inputs)
+    while True:
+        try:
+            return prepare_rotowire_package(bundle, inputs, report, as_of=clock())
+        except MissingStarterMinutes as exc:
+            saved = inputs.setdefault("return_evidence", {}).setdefault(exc.side, {})
+            eid = exc.player["espn_athlete_id"]
+            if eid in saved:
+                raise
+            saved[eid] = fetch_return_evidence(inputs, exc.side, exc.player, clock)
+
 
 
 def validate_rotowire_package(package, *, as_of):
@@ -257,6 +293,8 @@ def validate_rotowire_package(package, *, as_of):
     if provenance.get("mode") != "rotowire_html" or provenance.get("injury_verified") is not True or package.get("injury_provenance"):
         raise InputError("RotoWire HTML needs its own source-observed availability provenance.")
     expected = apply_rotowire_report(package, provenance["report"], as_of=as_of)
+    if digest(expected["live_provenance"]["minute_audit"]) != digest(package["live_provenance"]["minute_audit"]):
+        raise InputError("Returning starter minute weight changed after the checked team box.")
     if digest(expected["availability_provenance"]) != digest(provenance):
         raise InputError("RotoWire availability provenance changed after source matching.")
     # Automatic scenario validation separately checks fixed minute allocation.
