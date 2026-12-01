@@ -25,7 +25,7 @@ from builders.nba_model import InputError, timestamp
 from builders.nba_market import apply_market, market_for_game, read_market_rows
 from builders.nba_ratings import validate_bundle
 from builders.nba_tracking import lock_prediction, result_observation
-from builders.nba_rotowire import fetch_rotowire_lineups, prepare_rotowire_package
+from builders.nba_rotowire import fetch_rotowire_lineups, prepare_current_rotowire_package
 from shared import nba_tracking_storage as store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,7 +134,7 @@ def run(args):
             for game, planned_phase in (pending[:args.limit] if injury is not None or rotowire is not None or availability_mode == "expected_rotation" else []):
                 try:
                     inputs = fetch_matchup_inputs(game, team_cache=team_cache, box_cache=box_cache)
-                    package = (prepare_rotowire_package(bundle, inputs, rotowire, as_of=clock()) if availability_mode == "rotowire_html" else
+                    package = (prepare_current_rotowire_package(bundle, inputs, rotowire, clock=clock) if availability_mode == "rotowire_html" else
                         prepare_live_package(bundle, inputs, injury, as_of=clock(), availability_mode=availability_mode))
                     package = apply_market(package, market_rows, game, clock())
                     current, _ = fetch_game(game["game_id"])
