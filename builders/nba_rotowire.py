@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup
 from builders.nba_injuries import _team_key, name_key
 from builders.nba_live import allocate_minutes, digest, prepare_live_package
 from builders.nba_model import InputError, timestamp
-from builders.nba_return_minutes import MissingStarterMinutes, fetch_return_evidence, return_weight
+from builders.nba_return_minutes import MissingStarterMinutes, fetch_return_evidence, return_role_weight
 
 URL = "https://www.rotowire.com/basketball/nba-lineups.php"
 SCHEMA = "nba-rotowire-lineups-html-v1"
@@ -232,11 +232,11 @@ def apply_rotowire_report(package, report, *, as_of):
             if eid not in returns:
                 raise MissingStarterMinutes(side, entry)
             proof = returns[eid]
-            weight = return_weight(proof, game, side, entry, package["context"]["as_of"])
-            if weight <= 0:
-                raise InputError("Return evidence contains no played minutes for the current starter.")
-            entry.update(weight=weight, ordinary_weight=0.0, basis="Latest checked positive same-team appearance "
-                         + proof["final"]["game_id"] + "; conditional on playing")
+            weight = return_role_weight(proof, game, side, entry, package["context"]["as_of"])
+            basis = ("Median of checked same-team appearances; conditional on playing"
+                     if proof.get("prior_appearances") else "Latest checked positive same-team appearance "
+                     + proof["final"]["game_id"] + "; conditional on playing")
+            entry.update(weight=weight, ordinary_weight=0.0, basis=basis)
             resolved.add(eid)
         if resolved != set(returns):
             raise InputError("Return evidence no longer matches the current starters and rotation.")

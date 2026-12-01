@@ -11,6 +11,7 @@ from datetime import timedelta
 
 from builders.nba_live import allocate_minutes, digest
 from builders.nba_model import InputError, MODEL_VERSION, timestamp
+from builders.nba_return_minutes import confirmed_return_limit
 
 POLICY = "nba-auto-market-v2"
 PHASES = ("early", "pregame")
@@ -19,6 +20,7 @@ EXPECTED_POLICY = "nba-auto-expected-rotation-v1"
 EXPECTED_VERSIONS = {phase: f"{MODEL_VERSION}+{EXPECTED_POLICY}-{phase}" for phase in PHASES}
 ROTOWIRE_POLICY = "nba-auto-rotowire-html-v1"
 ROTOWIRE_VERSIONS = {phase: f"{MODEL_VERSION}+{ROTOWIRE_POLICY}-{phase}" for phase in PHASES}
+CONDITIONAL_EARLY_VERSION = f"{MODEL_VERSION}+nba-conditional-return-v1-early"
 ROTOWIRE_NOTE = ("RotoWire public lineup HTML supplies expected/confirmed starters and individual availability labels. "
     "OUT/DOUBTFUL excluded from the primary rotation; Questionable/Probable/other unresolved roles assumed IN with "
     "single-player sensitivity checks. Unlisted players remain UNKNOWN. ESPN current rosters and prior-game minutes "
@@ -109,6 +111,8 @@ def automated_package(package, phase):
     output = deepcopy(package)
     expected = expected_rotation(output)
     rotowire = output.get("availability_provenance", {}).get("mode") == "rotowire_html"
+    conditional = []
+    limits = []
     if rotowire:
         from builders.nba_rotowire import validate_rotowire_package
         validate_rotowire_package(output, as_of=output["context"]["as_of"])
@@ -118,13 +122,24 @@ def automated_package(package, phase):
             # workload. A pre-absence box alone cannot settle a current injury limitation.
             window_ids = {item["game_id"] for item in live["recent"][side]["rejected"]}
             roster = {row["espn_athlete_id"]: row for row in live["minute_audit"][side]}
-            statuses = {p["player_id"]: p["status"] for p in output["scenarios"][0][side]["players"]}
+            plan = {p["player_id"]: p for p in output["scenarios"][0][side]["players"]}
             for eid, proof in recovered.items():
                 player = roster[eid]
-                if (proof["final"]["game_id"] not in window_ids
-                        and statuses[player["player_id"]] in {"PROBABLE", "QUESTIONABLE", "DAY_TO_DAY"}):
-                    raise InputError(f"{player['name']}: only pre-absence minutes are available for this "
-                                     "injury-listed starter; review today's workload/limit before locking.")
+                entry = plan[player["player_id"]]
+                cap = confirmed_return_limit(live["game"], side, eid, timestamp(output["context"]["as_of"], "cutoff"))
+                if cap:
+                    # Return path is automatic. Rebuild the effective cap from the
+                    # checked team statement on both preparation and validation.
+                    entry["minutes_limit"] = float(cap["minutes"])
+                    limits.append(deepcopy(cap))
+                elif proof["final"]["game_id"] not in window_ids and entry["minutes_limit"] != 48:
+                    raise InputError("Unverified minutes cap on a conditional returning starter.")
+                if proof["final"]["game_id"] in window_ids or cap:
+                    continue
+                if phase != "early" or not proof.get("prior_appearances"):
+                    raise InputError(f"{player['name']}: review today's workload/limit; an early conditional build "
+                                     "needs multiple positive appearances and a near-tip build needs updated evidence.")
+                conditional.append((side, player["player_id"], player["name"]))
     if expected:
         if output.get("injury_provenance") or output["availability_provenance"].get("injury_verified") is not False:
             raise InputError("Expected rotations cannot claim injury verification.")
@@ -135,13 +150,24 @@ def automated_package(package, phase):
                         or any(p["status"] != "UNKNOWN" or p.get("injury") is not None for p in plan["players"])):
                     raise InputError("Expected rotations require explicitly unchecked availability.")
     scenarios, omitted, truncated = _scenarios(output)
+    if conditional:
+        roles = []
+        for side, pid, name in conditional:
+            primary = next(p for p in scenarios[0][side]["players"] if p["player_id"] == pid)
+            roles.append(f"{name} {primary['minutes']:.1f} modeled minutes if active")
+        scenarios[0]["name"] = "Conditional workload: " + "; ".join(roles) + ". Minutes unconfirmed."
     output["scenarios"] = scenarios
     policy, versions, note = ((ROTOWIRE_POLICY, ROTOWIRE_VERSIONS, ROTOWIRE_NOTE) if rotowire else
         (EXPECTED_POLICY, EXPECTED_VERSIONS, EXPECTED_NOTE) if expected else (POLICY, VERSIONS, NOTE))
-    output["automation"] = {"policy": policy, "phase": phase, "tracking_version": versions[phase],
+    output["automation"] = {"policy": policy, "phase": phase, "tracking_version": CONDITIONAL_EARLY_VERSION if conditional else versions[phase],
         "primary_scenario": scenarios[0]["name"], "scenarios_sha256": digest(scenarios),
         "assumptions": note, "omitted_sensitivity_checks": omitted,
         "truncated_sensitivity_checks": truncated, "human_reviewed": False}
+    if conditional:
+        output["automation"]["assumptions"] += " " + scenarios[0]["name"]
+        output["automation"]["workload_expires_at"] = (timestamp(live["game"]["tipoff"], "tipoff") - FINAL_WINDOW).isoformat()
+    if limits:
+        output["automation"]["verified_return_limits"] = limits
     return output
 
 

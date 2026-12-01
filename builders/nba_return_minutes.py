@@ -1,6 +1,8 @@
 """Recover only a blocked starter's workload from a checked same-team appearance."""
 from datetime import timedelta
 import re
+from statistics import median
+from urllib.parse import urlparse
 
 from builders.nba_injuries import name_key
 from builders.nba_live import BASE, checked_box_minutes, fetch_game, normalize_game, source_get
@@ -57,6 +59,8 @@ def fetch_return_evidence(inputs, side, player, clock):
                    key=lambda g: g["tipoff"], reverse=True)[:24]
     if len({g["game_id"] for g in prior}) != len(prior):
         raise InputError("Duplicate team schedule event in return-minute evidence.")
+    appearances = []
+    rejected_recent = {item["game_id"] for item in inputs["recent"][side]["rejected"]}
     for scheduled in prior:
         if scheduled["game_id"] in recent:
             continue  # The original checked sample had no positive minutes for this starter.
@@ -66,5 +70,54 @@ def fetch_return_evidence(inputs, side, player, clock):
             raise InputError("Missing or ambiguous returning starter's team box.")
         evidence = {"scheduled": scheduled, "final": final, "team_box": boxes[0]}
         if return_weight(evidence, target, side, player, clock()) > 0:
-            return evidence
+            if not appearances and scheduled["game_id"] in rejected_recent:
+                return evidence
+            appearances.append(evidence)
+            if len(appearances) == 4:
+                break
+    if appearances:
+        return {**appearances[0], "prior_appearances": appearances[1:]}
     raise MissingStarterMinutes(side, player)
+
+def return_role_weight(proof, target, side, player, as_of):
+    sample = [proof, *proof.get("prior_appearances", [])]
+    games = [p["final"] for p in sample]
+    if (len(sample) > 4 or len({g["game_id"] for g in games}) != len(sample)
+            or any(timestamp(b["tipoff"], "older appearance") >= timestamp(a["tipoff"], "newer appearance")
+                   for a, b in zip(games, games[1:]))):
+        raise InputError("Returning starter needs distinct, newest-first appearances.")
+    cutoff = timestamp(as_of, "return role cutoff")
+    for p in sample:
+        for row in (p["scheduled"], p["final"]):
+            if cutoff - timestamp(row["source"]["observed_at"], "return source observation") > timedelta(days=1):
+                raise InputError("Refresh the checked return-minute evidence before preparation.")
+    minutes = [return_weight(p, target, side, player, as_of) for p in sample]
+    if any(value <= 0 for value in minutes):
+        raise InputError("Return evidence contains no played minutes for the current starter.")
+    return median(minutes)
+
+
+# Reviewed team-announced limits only. Each record is scoped to the game and
+# athlete, with the official source, publication/verification clocks and limit.
+# An external projection or unrestricted roster default is never a team limit.
+VERIFIED_RETURN_LIMITS = ()
+
+
+def confirmed_return_limit(game, side, eid, cutoff):
+    matching = [r for r in VERIFIED_RETURN_LIMITS if r["game_id"] == game["game_id"]
+                and r["athlete_id"] == eid]
+    if not matching:
+        return None
+    if len(matching) != 1:
+        raise InputError("Conflicting team-announced return limits.")
+    r = matching[0]
+    tip = timestamp(game["tipoff"], "current tip")
+    received = timestamp(r["verified_at"], "verified limit observation")
+    url = urlparse(r["source_url"])
+    if (r["team_id"] != game[side]["espn_team_id"] or timestamp(r["tipoff"], "limit tip") != tip
+            or url.scheme != "https" or url.hostname not in {"nba.com", "www.nba.com"}
+            or not url.path.strip("/") or not r["source_statement"].strip()
+            or not 0 < float(r["minutes"]) <= 48 or isinstance(r["minutes"], bool)
+            or not cutoff - timedelta(days=1) <= timestamp(r["published_at"], "limit publication") <= received <= cutoff < tip):
+        raise InputError("Team-announced return limit is stale or conflicts with this game.")
+    return r

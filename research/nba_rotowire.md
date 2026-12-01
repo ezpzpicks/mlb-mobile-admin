@@ -28,10 +28,17 @@ weight. The builder checks the latest positive appearance for the same ESPN
 athlete on the same team in a completed regular-season game, searching up to
 24 team games within 45 days. The scheduled event and final must agree, and
 that team's points and minutes must reconcile. The original zero weight,
-prior box and source clocks remain in the forecast. If the only evidence
-predates the ordinary window and the returning starter is still injury-listed,
-the admin can review the prior, enter a verified workload limit and rebalance
-the rotation. The unattended builder leaves the game pending in that case.
+prior box and source clocks remain in the forecast. When all played minutes predate the ordinary window, the scheduled builder
+requires at least two recent, positive, checked same-team appearances. Its
+early-only return version takes the median of up to four such weights and
+applies the ordinary capped 240-minute allocator. It labels the resulting
+minutes as conditional on playing. The scenario and original box proofs are
+retained with the lock. This version expires 45 minutes before tip and cannot
+supply a final grade. A new normal pregame rotation needs fresh evidence.
+A team-announced numerical limit may be registered in VERIFIED_RETURN_LIMITS
+with exact game, ESPN athlete and team IDs, tipoff, source URL and statement,
+publication and verification clocks. Such a limit takes precedence and is
+audited. The default reviewed list is empty.
 
 Expected and confirmed starters remain distinct. A hypothetical starter-OUT
 scenario cannot claim that its replacement five is confirmed. These public
