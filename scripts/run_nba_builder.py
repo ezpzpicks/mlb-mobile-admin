@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from builders.nba_automation import EXPECTED_VERSIONS, ROTOWIRE_VERSIONS, VERSIONS, automated_package, phase_for_game
+from builders.nba_automation import CONDITIONAL_EARLY_VERSION, EXPECTED_VERSIONS, ROTOWIRE_VERSIONS, VERSIONS, automated_package, phase_for_game
 from builders.nba_injuries import fetch_espn_injuries
 from builders.nba_live import checked_box_minutes, fetch_game, fetch_matchup_inputs, fetch_slate, prepare_live_package
 from builders.nba_model import InputError, timestamp
@@ -92,14 +92,15 @@ def run(args):
         slate = fetch_slate(str(local.date()))
         for excluded in slate["excluded"]:
             emit("skipped", **excluded)
-        keys = store.prediction_keys([g["game_id"] for g in slate["games"]], list(versions.values()))
+        keys = store.prediction_keys([g["game_id"] for g in slate["games"]], [*versions.values(), CONDITIONAL_EARLY_VERSION] if availability_mode == "rotowire_html" else list(versions.values()))
         market_rows = read_market_rows(str(local.date()))
         pending = []
         for game in sorted(slate["games"], key=lambda g: g["tipoff"]):
             phase = phase_for_game(game, now)
             if phase is None:
                 emit("skipped", game_id=game["game_id"], reason="not a scheduled pregame with at least 3 minutes remaining")
-            elif (game["game_id"], versions[phase]) in keys:
+            elif ((game["game_id"], versions[phase]) in keys or
+                  (availability_mode == "rotowire_html" and phase == "early" and (game["game_id"], CONDITIONAL_EARLY_VERSION) in keys)):
                 emit("already_saved", game_id=game["game_id"], phase=phase)
             else:
                 try:
