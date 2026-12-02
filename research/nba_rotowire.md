@@ -64,3 +64,16 @@ an eligible game still needs a forecast. The cron schedule is unchanged.
 For supervised deployment checks, prefer `NBA_ROTOWIRE_DIAGNOSTIC_UNTIL` with
 an ISO timestamp. Before that time the existing run checks only the HTML source;
 the setting expires automatically so it cannot replace subsequent normal builds.
+
+For a scheduled near-tip build, a returning starter still missing a checked
+current workload may use his immediately preceding NBA regular-season minutes
+per appearance. The current RotoWire five, ESPN roster identity and a fresh,
+explicit Available row on the NBA injury report must agree. Current checked
+minutes and reviewed current caps take precedence. The existing current-minute
+window is ten completed team games. A verified positive player appearance in
+that window restores current-minute handling, including a separately checked
+team box when the opposing box was rejected. A season without appearances
+supplies no average. The builder assigns the prior MPG to that player and
+allocates the other regulation minutes under the existing caps. Inputs and
+builder logs retain the season, games, MPG and source receipts. The ordinary
+pregame model version, public presentation and grading policies apply.

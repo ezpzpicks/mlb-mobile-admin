@@ -263,16 +263,20 @@ def fetch_matchup_inputs(game: dict, *, team_cache=None, box_cache=None) -> dict
     return {"game": deepcopy(game), "rosters": rosters, "recent": recent}
 
 
-def allocate_minutes(weights: dict, caps: dict) -> dict:
+def allocate_minutes(weights: dict, caps: dict, *, fixed=None) -> dict:
     """Proportional 240-minute suggestion with explicit caps and no new players."""
     weights = {p: number(w, "minute weight") for p, w in weights.items()}
     caps = {p: min(48.0, max(0.0, number(caps[p], "minutes cap"))) for p in weights}
     if any(w < 0 for w in weights.values()):
         raise InputError("Minute weights cannot be negative.")
-    active = {p for p in weights if weights[p] > 0 and caps[p] > 0}
-    if sum(caps[p] for p in active) < 240 - 1e-8:
+    fixed = fixed or {}
+    if any(p not in weights or not 0 < value <= caps[p] or weights[p] <= 0 for p,value in fixed.items()):
+        raise InputError("Historical minutes conflict with an inactive role or current limit.")
+    remaining = 240.0 - sum(fixed.values())
+    active = {p for p in weights if p not in fixed and weights[p] > 0 and caps[p] > 0}
+    if remaining < 0 or sum(caps[p] for p in active) < remaining - 1e-8:
         raise InputError("Not enough positive minute weights/capacity to fill 240. Add replacement minutes manually.")
-    result, remaining = {p: 0.0 for p in weights}, 240.0
+    result = {p: fixed.get(p, 0.0) for p in weights}
     while active:
         denominator = sum(weights[p] for p in active)
         pinned = {p for p in active if remaining * weights[p] / denominator >= caps[p]}
