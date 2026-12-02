@@ -72,8 +72,15 @@ explicit Available row on the NBA injury report must agree. Current checked
 minutes and reviewed current caps take precedence. The existing current-minute
 window is ten completed team games. A verified positive player appearance in
 that window restores current-minute handling, including a separately checked
-team box when the opposing box was rejected. A season without appearances
-supplies no average. The builder assigns the prior MPG to that player and
+team box when the opposing box was rejected. If the previous season had no appearances, use the immediately preceding
+played season only with a verified league-wide zero-games total or a dated,
+reviewed NBA/team confirmation of the entire missed season. A missing year
+or a zero for one team alone cannot establish this. Keep the absence receipt
+with the played season and sample. Never search an additional year. The builder assigns the prior MPG to that player and
 allocates the other regulation minutes under the existing caps. Inputs and
 builder logs retain the season, games, MPG and source receipts. The ordinary
 pregame model version, public presentation and grading policies apply.
+
+Cross-repo regression (public site dependencies installed):
+`node research/check_nba_missed_season_display.cjs /path/to/ezpz-public`.
+It uses synthetic data and the ordinary site normalization, overlay validation and display.

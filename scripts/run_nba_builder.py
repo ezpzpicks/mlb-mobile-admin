@@ -155,6 +155,7 @@ def run(args):
                         for proof in evidence.values():
                             if proof.get("kind") == PRIOR_MPG:
                                 emit("previous_season_minutes", game_id=game["game_id"], side=side,
+                                     **({"zero_appearance_season": proof["zero_appearance_season"]} if proof.get("zero_appearance_season") else {}),
                                      **{k:proof[k] for k in ("athlete_id","name","season_year","games","mpg",
                                                             "stats_url","report_url","observed_at")})
                     emit("built", game_id=game["game_id"], phase=phase, saved=inserted,
