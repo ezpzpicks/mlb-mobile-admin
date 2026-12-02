@@ -12,6 +12,7 @@ from datetime import timedelta
 from builders.nba_live import allocate_minutes, digest
 from builders.nba_model import InputError, MODEL_VERSION, timestamp
 from builders.nba_return_minutes import confirmed_return_limit
+from builders.nba_prior_workload import POLICY as PRIOR_MPG
 
 POLICY = "nba-auto-market-v2"
 PHASES = ("early", "pregame")
@@ -54,7 +55,7 @@ def phase_for_game(game, now):
     return "pregame" if remaining <= FINAL_WINDOW else "early"
 
 
-def _scenarios(package):
+def _scenarios(package, fixed):
     original = package["scenarios"][0]
     primary = deepcopy(original)
     expected = expected_rotation(package)
@@ -69,7 +70,7 @@ def _scenarios(package):
         plan = primary[side]
         weights[side] = {p["player_id"]: evidence.get(p["player_id"], 0.0)
                          if p["status"] not in {"OUT", "DOUBTFUL"} else 0.0 for p in plan["players"]}
-        allocated = allocate_minutes(weights[side], {p["player_id"]: p["minutes_limit"] for p in plan["players"]})
+        allocated = allocate_minutes(weights[side], {p["player_id"]: p["minutes_limit"] for p in plan["players"]}, fixed=fixed[side])
         for player in plan["players"]:
             pid = player["player_id"]
             player["minutes"] = allocated[pid]
@@ -87,7 +88,7 @@ def _scenarios(package):
         active = next(p for p in primary[side]["players"] if p["player_id"] == pid)["minutes"] > 0
         other_weights = dict(weights[side]); other_weights[pid] = 0.0 if active else evidence
         try:
-            allocated = allocate_minutes(other_weights, {p["player_id"]: p["minutes_limit"] for p in primary[side]["players"]})
+            allocated = allocate_minutes(other_weights, {p["player_id"]: p["minutes_limit"] for p in primary[side]["players"]}, fixed=fixed[side])
         except InputError as exc:
             omitted.append({"player_id": pid, "reason": str(exc)})
             continue
@@ -111,6 +112,7 @@ def automated_package(package, phase):
     output = deepcopy(package)
     expected = expected_rotation(output)
     rotowire = output.get("availability_provenance", {}).get("mode") == "rotowire_html"
+    fixed = {"away": {}, "home": {}}
     conditional = []
     limits = []
     if rotowire:
@@ -127,6 +129,14 @@ def automated_package(package, phase):
                 player = roster[eid]
                 entry = plan[player["player_id"]]
                 cap = confirmed_return_limit(live["game"], side, eid, timestamp(output["context"]["as_of"], "cutoff"))
+                if proof.get("kind") == PRIOR_MPG:
+                    if phase != "pregame" or (not cap and entry["minutes_limit"] != 48):
+                        raise InputError("Prior-season MPG cannot override a current workload or a different build phase.")
+                    if cap:
+                        entry["minutes_limit"] = float(cap["minutes"])
+                        limits.append(deepcopy(cap))
+                    fixed[side][entry["player_id"]] = min(proof["mpg"], entry["minutes_limit"])
+                    continue
                 if cap:
                     # Return path is automatic. Rebuild the effective cap from the
                     # checked team statement on both preparation and validation.
@@ -149,7 +159,7 @@ def automated_package(package, phase):
                 if (plan["injury_as_of"] is not None or plan["report_complete"] or plan["starters_confirmed"]
                         or any(p["status"] != "UNKNOWN" or p.get("injury") is not None for p in plan["players"])):
                     raise InputError("Expected rotations require explicitly unchecked availability.")
-    scenarios, omitted, truncated = _scenarios(output)
+    scenarios, omitted, truncated = _scenarios(output, fixed)
     if conditional:
         roles = []
         for side, pid, name in conditional:

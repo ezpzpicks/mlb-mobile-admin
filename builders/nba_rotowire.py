@@ -18,7 +18,9 @@ from bs4 import BeautifulSoup
 from builders.nba_injuries import _team_key, name_key
 from builders.nba_live import allocate_minutes, digest, prepare_live_package
 from builders.nba_model import InputError, timestamp
-from builders.nba_return_minutes import MissingStarterMinutes, fetch_return_evidence, return_role_weight
+from builders.nba_return_minutes import MissingStarterMinutes, confirmed_return_limit, fetch_return_evidence, return_role_weight
+from builders.nba_prior_workload import (POLICY as PRIOR_MPG, NoReportEntry, current_report,
+                                         _clearance_row, _report_clock, fetch_prior_workload, prior_weight)
 
 URL = "https://www.rotowire.com/basketball/nba-lineups.php"
 SCHEMA = "nba-rotowire-lineups-html-v1"
@@ -227,16 +229,30 @@ def apply_rotowire_report(package, report, *, as_of):
         resolved = set()
         for entry in rows:
             pid, eid = entry["player_id"], entry["espn_athlete_id"]
-            if pid not in starters or entry.get("ordinary_weight", entry["weight"]) > 0:
+            ordinary = entry.get("ordinary_weight", entry["weight"])
+            original_basis = entry.get("ordinary_basis", entry["basis"])
+            seeded = eid in returns and original_basis == "Historical prior-team minute seed"
+            if pid not in starters or (ordinary > 0 and not seeded):
                 continue
             if eid not in returns:
                 raise MissingStarterMinutes(side, entry)
             proof = returns[eid]
-            weight = return_role_weight(proof, game, side, entry, package["context"]["as_of"])
-            basis = ("Median of checked same-team appearances; conditional on playing"
+            if proof.get("kind") == PRIOR_MPG:
+                if any(p["espn_athlete_id"] == eid and p["minutes"] > 0
+                       for box in output["live_provenance"]["recent"][side]["games"] for p in box["players"]):
+                    raise InputError("Current checked minutes take precedence over previous-season MPG.")
+                if mapped[pid]["status"] not in {"UNKNOWN", "AVAILABLE"}:
+                    raise InputError("Current lineup availability conflicts with official clearance.")
+                weight = prior_weight(proof, game, side, entry, cutoff)
+                basis = f"Previous NBA regular season ending {proof['season_year']}: {proof['games']} appearances, {weight} MPG"
+            else:
+                weight = return_role_weight(proof, game, side, entry, package["context"]["as_of"])
+                basis = ("Median of checked same-team appearances; conditional on playing"
                      if proof.get("prior_appearances") else "Latest checked positive same-team appearance "
                      + proof["final"]["game_id"] + "; conditional on playing")
-            entry.update(weight=weight, ordinary_weight=0.0, basis=basis)
+            if seeded:
+                entry["ordinary_basis"] = original_basis
+            entry.update(weight=weight, ordinary_weight=ordinary, basis=basis)
             resolved.add(eid)
         if resolved != set(returns):
             raise InputError("Return evidence no longer matches the current starters and rotation.")
@@ -273,19 +289,64 @@ def prepare_rotowire_package(bundle, inputs, report, *, as_of):
     return apply_rotowire_report(base, report, as_of=as_of)
 
 
-def prepare_current_rotowire_package(bundle, inputs, report, *, clock):
+def prepare_current_rotowire_package(bundle, inputs, report, *, clock, scheduled=False):
     """Acquire missing evidence before stamping the projection. Replays use no network."""
     inputs = deepcopy(inputs)
+    from builders.nba_automation import phase_for_game
+    game = inputs["game"]
+    report_document = None
+    checked_seeds = set()
     while True:
+        near_tip = scheduled and phase_for_game(game, clock()) == "pregame"
         try:
-            return prepare_rotowire_package(bundle, inputs, report, as_of=clock())
+            package = prepare_rotowire_package(bundle, inputs, report, as_of=clock())
         except MissingStarterMinutes as exc:
-            saved = inputs.setdefault("return_evidence", {}).setdefault(exc.side, {})
-            eid = exc.player["espn_athlete_id"]
-            if eid in saved:
+            side, player = exc.side, exc.player
+        else:
+            if not near_tip:
+                return package
+            # A player missing from every checked box can have a historical
+            # seed. Replace that seed only for a positively identified return.
+            live = package["live_provenance"]
+            starters = package["availability_provenance"]["audit"]
+            seeded = [(s, p) for s in ("away", "home") for p in live["minute_audit"][s]
+                      if p["basis"] == "Historical prior-team minute seed"
+                      and p["player_id"] in starters[s]["starter_ids"]
+                      and p["espn_athlete_id"] not in checked_seeds]
+            if not seeded:
+                return package
+            try:
+                if report_document is None:
+                    report_document = current_report(clock)
+            except (InputError, OSError, UnicodeError):
+                return package  # No verified return; retain the existing rotation.
+            side, player = seeded[0]
+            checked_seeds.add(player["espn_athlete_id"])
+            lineup = package["availability_provenance"]["report"]["games"][0]
+            matchup = lineup["away"]["abbr"] + "@" + lineup["home"]["abbr"]
+            url, raw = report_document
+            try:
+                _clearance_row(raw, _report_clock(url), game, side, player, matchup)
+            except NoReportEntry:
+                continue
+        saved = inputs.setdefault("return_evidence", {}).setdefault(side, {})
+        eid = player["espn_athlete_id"]
+        if eid in saved:
+            raise InputError("Duplicate returning starter evidence.")
+        cap = confirmed_return_limit(game, side, eid, clock())
+        try:
+            proof = fetch_return_evidence(inputs, side, player, clock)
+        except MissingStarterMinutes:
+            if not near_tip:
                 raise
-            saved[eid] = fetch_return_evidence(inputs, exc.side, exc.player, clock)
-
+            proof = None
+        recent = {r["game_id"] for r in inputs["recent"][side]["rejected"]}
+        if near_tip and (proof is None or (not cap and proof["final"]["game_id"] not in recent)):
+            lineup, = [g for g in report["games"] if all(_team_key(g[s]["team"]) == _team_key(game[s]["name"])
+                       for s in ("away", "home")) and timestamp(g["tipoff"], "lineup tip") == timestamp(game["tipoff"], "tip")]
+            proof = fetch_prior_workload(game, side, player, lineup["away"]["abbr"] + "@" + lineup["home"]["abbr"],
+                                         clock, report_document)
+        saved[eid] = proof
 
 
 def validate_rotowire_package(package, *, as_of):
