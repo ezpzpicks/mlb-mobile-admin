@@ -1,0 +1,20 @@
+{
+  "recordId": "b45bbfe80361bf73213d13ac980a1d609e86cb366d67a2e9e5fb5fb206b54fe8",
+  "gameId": "123456",
+  "lockedAt": "2026-12-02T19:00:00+00:00",
+  "tipoff": "2026-12-02T19:30:00+00:00",
+  "modelVersion": "nba-v0.5-market-grades-2026-10-22+nba-auto-rotowire-html-v1-pregame",
+  "phase": "pregame",
+  "away_team": "Denver Nuggets",
+  "home_team": "Oklahoma City Thunder",
+  "away_score": 113.64656832298137,
+  "home_score": 116.37156832298136,
+  "fair_home_spread": -2.7249999999999943,
+  "total": 230.01813664596273,
+  "market": {
+    "home_spread": -3.0,
+    "total": 230.0,
+    "as_of": "2026-12-02T19:00:00+00:00",
+    "source": "ScoresAndOdds"
+  }
+}

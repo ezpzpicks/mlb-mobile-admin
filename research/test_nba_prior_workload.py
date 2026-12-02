@@ -1,5 +1,7 @@
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -94,6 +96,76 @@ class PriorSeasonTests(unittest.TestCase):
         good["filters"][1]["value"] = "3"
         with self.assertRaises(InputError):
             prior.season_minutes(good, 2026)
+
+    def test_verified_zero_season_is_bounded_and_immediate_sample_wins(self):
+        now = datetime(2026, 12, 2, 1, tzinfo=timezone.utc)
+        player = {"name": "Tyrese Haliburton", "espn_athlete_id": "4396993"}
+        earlier = {
+            "teamId": "11",
+            "season": {"year": 2025, "displayName": "2024-25"},
+            "stats": ["73", "33.6"],
+        }
+
+        def source(stints):
+            payload = stats(stints)
+            payload["categories"][0]["statistics"].append(earlier)
+            return payload
+
+        choice = prior.select_workload(source([]), 2026, player, now)
+        self.assertEqual(choice[:3], (2025, 73, 33.6))
+        self.assertEqual(choice[3], prior.VERIFIED_MISSED_SEASONS[0])
+        self.assertEqual(
+            prior.select_workload(source([("11", 12, 26.1)]), 2026, player, now), (2026, 12, 26.1, None)
+        )
+        other = {**player, "espn_athlete_id": "9"}
+        for evidence, identity, clock in [
+            (source([]), other, now),
+            (source([("11", 0, 0)]), other, now),
+            (source([]), player, NOW),
+            (source([]), {**player, "name": "Other"}, now),
+            (source([("", 0, 4)]), player, now),
+            (stats([]), player, now),
+        ]:
+            with self.subTest(identity=identity, clock=clock), self.assertRaises(InputError):
+                prior.select_workload(evidence, 2026, identity, clock)
+        zero = source([("", 0, 0)])
+        year, games, mpg, receipt = prior.select_workload(zero, 2026, other, now)
+        self.assertEqual((year, games, mpg), (2025, 73, 33.6))
+        self.assertEqual(receipt["source_url"], prior.STATS + "9/stats")
+        # No third season even with a verified intervening full-season absence.
+        old = source([])
+        old["categories"][0]["statistics"][0] = {
+            **earlier,
+            "season": {"year": 2024, "displayName": "2023-24"},
+        }
+        with self.assertRaises(InputError):
+            prior.select_workload(old, 2026, player, now)
+        profile = {
+            "athlete": {"id": "4396993", "uid": "s:40~l:46~a:4396993", "displayName": player["name"]},
+            "league": {"slug": "nba"},
+        }
+        game = {
+            "season_year": 2027,
+            "game_id": "future",
+            "tipoff": "2026-12-02T01:30Z",
+            "away": {"espn_team_id": "11"},
+        }
+        url = prior.REPORTS + "Injury-Report_2026-12-01_08_00PM.pdf"
+        with patch.object(
+            prior, "_read", side_effect=[json.dumps(profile).encode(), json.dumps(source([])).encode()]
+        ), patch.object(prior, "_clearance_row", return_value="Available"):
+            proof = prior.fetch_prior_workload(
+                game, "away", player, "IND@TST", lambda: now, (url, b"report fixture")
+            )
+        self.assertEqual(prior.prior_weight(proof, game, "away", player, now), 33.6)
+        for edit in [
+            {"zero_appearance_season": None},
+            {"zero_appearance_season": {**choice[3], "athlete_id": "other"}},
+            {"season_stats": source([("11", 12, 26.1)])},
+            {"season_year": 2024},
+        ]:
+            with self.subTest(edit=edit), self.assertRaises(InputError):
+                prior.prior_weight({**proof, **edit}, game, "away", player, now)
 
     def test_official_report_exact_game_time_player_team_and_status(self):
         game = {"tipoff": "2026-12-02T00:00:00Z", "away": {"name": "Indiana Pacers"}}
@@ -195,6 +267,46 @@ class PriorSeasonTests(unittest.TestCase):
             self.assertEqual(target["minutes"], 31.2)
             self.assertEqual(target["minutes_limit"], 48)
             self.assertAlmostEqual(sum(p["minutes"] for p in ps), 240)
+            self.assertNotIn("estimated", scenario["name"].lower())
+        # Exercise the second-season path through the same immutable normal forecast.
+        older = stats([("", 0, 0)])
+        older["categories"][0]["statistics"].append(
+            {"teamId": "1", "season": {"year": 2025, "displayName": "2024-25"}, "stats": ["73", "33.6"]}
+        )
+        year, games, mpg, zero = prior.select_workload(older, 2026, player, NOW)
+        second = {
+            **evidence,
+            "season_year": year,
+            "games": games,
+            "mpg": mpg,
+            "season_stats": older,
+            "zero_appearance_season": zero,
+        }
+        with patch("builders.nba_return_minutes.source_get", return_value=sched), patch(
+            "builders.nba_return_minutes.fetch_game", return_value=summary
+        ), patch("builders.nba_rotowire.fetch_prior_workload", return_value=second):
+            alternate = automated_package(apply_market(build(report), market_rows(g, NOW), g, NOW), "pregame")
+        record = lock_prediction(
+            alternate,
+            alternate["automation"]["primary_scenario"],
+            g,
+            locked_at=NOW,
+            roster_reviewed=False,
+            minutes_reviewed=False,
+            review_note=alternate["automation"]["assumptions"],
+            automation_policy=ROTOWIRE_POLICY,
+        )
+        self.assertEqual(record["model_version"], rec["model_version"])
+        self.assertFalse(record["eligible_for_posting"])
+        self.assertEqual(record["selected"]["market"], rec["selected"]["market"])
+        display_fixture = json.loads((Path(__file__).parent / "fixtures/nba_missed_season_display.json").read_text())
+        self.assertEqual(record["model_version"], display_fixture["modelVersion"])
+        for field in ("away_score", "home_score", "fair_home_spread", "total"):
+            self.assertAlmostEqual(record["selected"][field], display_fixture[field])
+        for scenario in alternate["scenarios"]:
+            players = scenario["away"]["players"]
+            self.assertAlmostEqual(sum(p["minutes"] for p in players), 240)
+            self.assertEqual(next(p["minutes"] for p in players if p["player_id"] == pid), 33.6)
             self.assertNotIn("estimated", scenario["name"].lower())
         limit = {
             "athlete_id": eid,

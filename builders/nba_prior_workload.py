@@ -18,6 +18,22 @@ STATS = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athl
 MAX_AGE = timedelta(hours=1)
 
 
+# Completed seasons only. A roster listing, a projected absence or a missing
+# ESPN season row cannot establish zero appearances across the entire league.
+VERIFIED_MISSED_SEASONS = (
+    {
+        "athlete_id": "4396993",
+        "name": "Tyrese Haliburton",
+        "season_year": 2026,
+        "games": 0,
+        "source_url": "https://www.nba.com/pacers/news/preview-pacers-pelicans-261021",
+        "source_statement": "Haliburton missed the entire 2025-26 season",
+        "published_at": "2026-10-20T15:20:15Z",
+        "reviewed_at": "2026-12-02T00:17:49Z",
+    },
+)
+
+
 def _read(url):
     with urlopen(Request(url, headers={"User-Agent": "EZPZ NBA builder"}), timeout=10) as response:
         if response.geturl() != url:
@@ -62,6 +78,62 @@ def season_minutes(payload, year):
     ):
         raise InputError("Traded-player minutes do not reconcile with league totals.")
     return totals[0]
+
+
+def select_workload(season, immediate_year, player, as_of):
+    """Prefer the immediate year. Cross one year only on positive proof of zero GP."""
+    (averages,) = [c for c in season["categories"] if c["name"] == "averages"]
+    rows = [r for r in averages["statistics"] if r["season"]["year"] == immediate_year]
+    label = f"{immediate_year-1}-{str(immediate_year)[-2:]}"
+    league_zero = False
+    if rows:
+        gp = averages["names"].index("gamesPlayed")
+        # Defer positive or malformed season rows to the existing validator.
+        if any(str(r["stats"][gp]) != "0" for r in rows):
+            games, mpg = season_minutes(season, immediate_year)
+            return immediate_year, games, mpg, None
+        if any(r["season"]["displayName"] != label for r in rows):
+            raise InputError("Zero-appearance season year and label disagree.")
+        totals = [r for r in rows if not r.get("teamId")]
+        if (
+            any(" ".join(r.get("displayName", "").split()) != label + " Totals" for r in totals)
+            or len(totals) > 1
+        ):
+            raise InputError("Unrecognized zero-appearance season total.")
+        if any(
+            str(r["stats"][averages["names"].index("avgMinutes")]) not in {"0", "0.0", "--", "-"}
+            for r in rows
+        ):
+            raise InputError("Reported minutes conflict with zero games.")
+        league_zero = bool(totals)
+    if league_zero:
+        receipt = {
+            "athlete_id": player["espn_athlete_id"],
+            "season_year": immediate_year,
+            "games": 0,
+            "source_url": STATS + player["espn_athlete_id"] + "/stats",
+            "source_field": "NBA regular-season Totals.gamesPlayed",
+        }
+    else:
+        cutoff = timestamp(as_of, "historical workload as-of")
+        matches = [
+            r
+            for r in VERIFIED_MISSED_SEASONS
+            if r["athlete_id"] == player["espn_athlete_id"]
+            and name_key(r["name"]) == name_key(player["name"])
+            and r["season_year"] == immediate_year
+            and r["games"] == 0
+            and timestamp(r["published_at"], "season evidence publication")
+            <= timestamp(r["reviewed_at"], "season evidence review")
+            <= cutoff
+        ]
+        if len(matches) != 1:
+            raise InputError(
+                f"No verified previous-season workload or full-season zero-appearance evidence for {label}."
+            )
+        receipt = dict(matches[0])
+    games, mpg = season_minutes(season, immediate_year - 1)
+    return immediate_year - 1, games, mpg, receipt
 
 
 def _report_clock(url):
@@ -178,11 +250,17 @@ def fetch_prior_workload(game, side, player, matchup, clock, report_document=Non
                 {
                     "name": "averages",
                     "names": category["names"],
-                    "statistics": [r for r in category["statistics"] if r["season"]["year"] == year],
+                    "statistics": [
+                        r for r in category["statistics"] if r["season"]["year"] in (year - 1, year)
+                    ],
                 }
             ],
         }
-        games, mpg = season_minutes(season, year)
+        year, games, mpg, skipped = select_workload(season, year, player, clock())
+        if not skipped:
+            season["categories"][0]["statistics"] = [
+                r for r in season["categories"][0]["statistics"] if r["season"]["year"] == year
+            ]
         url, raw = report_document or current_report(clock)
         status = _clearance_row(raw, _report_clock(url), game, side, player, matchup)
     except InputError:
@@ -204,6 +282,7 @@ def fetch_prior_workload(game, side, player, matchup, clock, report_document=Non
         "athlete_uid": athlete["uid"],
         "source_name": athlete["displayName"],
         "season_stats": season,
+        **({"zero_appearance_season": skipped} if skipped else {}),
         "status": status,
         "observed_at": clock().isoformat(),
         "stats_url": stats_url,
@@ -225,7 +304,6 @@ def prior_weight(proof, game, side, player, as_of):
         or proof["name"] != player["name"]
         or name_key(proof["source_name"]) != name_key(player["name"])
         or proof["athlete_uid"] != "s:40~l:46~a:" + player["espn_athlete_id"]
-        or proof["season_year"] != game["season_year"] - 1
         or proof["status"] != "Available"
         or proof["stats_url"] != STATS + player["espn_athlete_id"] + "/stats"
         or not cutoff - MAX_AGE
@@ -240,7 +318,11 @@ def prior_weight(proof, game, side, player, as_of):
         or not 0 < proof["mpg"] <= 48
     ):
         raise InputError("Previous-season workload provenance, clearance or identity mismatch.")
-    games, mpg = season_minutes(proof["season_stats"], proof["season_year"])
+    year, games, mpg, skipped = select_workload(
+        proof["season_stats"], game["season_year"] - 1, player, observed
+    )
+    if year != proof["season_year"] or skipped != proof.get("zero_appearance_season"):
+        raise InputError("Saved workload season or zero-appearance evidence disagrees with the source.")
     if (games, mpg) != (proof["games"], proof["mpg"]):
         raise InputError("Saved MPG or appearances differ from ESPN season statistics.")
     return mpg
