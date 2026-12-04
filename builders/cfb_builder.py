@@ -2441,6 +2441,26 @@ def _weather_adjustment(temperature: float, wind: float, precip: float, roof: st
 
 
 def build_environment(game: pd.Series, season: int, manual_roof: str | None = None) -> Environment:
+    return _native_environment(game, season, manual_roof)
+
+
+def build_fixture_environment(game: pd.Series, season: int, forecast: dict) -> Environment:
+    """Use one verified hourly product without the interactive weather overlays."""
+    game = game.copy()
+    temp, wind, pop = forecast["temperature_f"], forecast["wind_mph"], forecast["precipitation_probability"]
+    game["Temperature"], game["Wind"], game["Precipitation Probability"] = temp, wind, pop
+    game["Weather Source"] = forecast["hourly"]
+    env = _native_environment(game, season)
+    if _bool(game.get("Neutral Site")):
+        # Neutral games keep zero home advantage, but weather still affects their total.
+        env.temperature, env.wind, env.precipitation_probability = temp, wind, pop
+        env.weather_total_adjustment, _, note = _weather_adjustment(temp, wind, pop, env.roof)
+        env.notes += f"; {note}; weather source {forecast['hourly']}"
+    env.weather_confidence = 85.0
+    return env
+
+
+def _native_environment(game: pd.Series, season: int, manual_roof: str | None = None) -> Environment:
     roof = _text(manual_roof or game.get("Roof") or "Outdoor/Unknown")
     if _bool(game.get("Neutral Site")):
         return Environment(home_field=0.0, league_hfa=0.0, weather_confidence=60.0, roof=roof, stadium=_text(game.get("Stadium")), notes="Neutral site: no home-field advantage")

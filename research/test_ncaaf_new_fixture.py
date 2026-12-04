@@ -115,7 +115,7 @@ def test_missing_event_cannot_leave_ambiguous_cached_twin_selectable():
 
 
 @pytest.mark.parametrize("missing", [None, "rating", "personnel", "weather", "native"])
-def test_new_fixture_uses_the_scheduled_compute_entry_point(missing):
+def test_new_fixture_uses_the_scheduled_compute_entry_point(missing, monkeypatch):
     from types import SimpleNamespace
     import pandas as pd
     from scripts.run_ncaaf_builder import compute
@@ -127,8 +127,12 @@ def test_new_fixture_uses_the_scheduled_compute_entry_point(missing):
     builder = SimpleNamespace(
         st=SimpleNamespace(session_state={}), _canonical_team_name=str,
         _rating_row_for_game=lambda *args:{}, default_personnel=lambda *args,**kw:SimpleNamespace(_covers_personnel_ready=missing!="personnel"),
-        build_environment=lambda *args:SimpleNamespace(roof="Outdoor/Unknown",temperature=50,wind=3,
-                                                       precipitation_probability=float("nan") if missing=="weather" else 0.1))
+        build_fixture_environment=lambda *_: SimpleNamespace())
+    def weather(_):
+        if missing == "weather":
+            raise ValueError("New outdoor fixture requires verified weather")
+        return {"game_id": f["id"]}
+    monkeypatch.setattr("scripts.run_ncaaf_builder.fixture_forecast", weather)
     def evaluate(game, *args, **kwargs):
         assert game["Game ID"] == f["id"] and game["Total"] == 59 and game["Home Spread"] == -1.5
         return {"projection":{"matchup_projection_applied":missing!="native"}}

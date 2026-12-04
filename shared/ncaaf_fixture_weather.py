@@ -1,0 +1,127 @@
+"""Pregame NWS hourly weather for recovered NCAAF fixtures only."""
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import re
+from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
+
+NWS = "https://api.weather.gov"
+# Stadium feature coordinates © OpenStreetMap contributors (ODbL).
+# https://www.openstreetmap.org/copyright ; feature IDs allow independent review.
+STADIUMS = {
+    "3992": ("Williams Stadium (VA)", "Lynchburg, VA", 37.3543075, -79.1749196, "America/New_York", "way/897718684"),
+    "3971": ("University Stadium (NM)", "Albuquerque, NM", 35.0669178, -106.6282458, "America/Denver", "way/664199247"),
+    "3608": ("Allen E. Paulson Stadium", "Statesboro, GA", 32.4121444, -81.7833368, "America/New_York", "way/182052552"),
+    "3653": ("Albertsons Stadium", "Boise, ID", 43.6027251, -116.1967837, "America/Boise", "relation/9450532"),
+}
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def instant(value):
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    require(stamp.utcoffset() is not None, "missing UTC offset")
+    return stamp
+
+
+def numeric(value):
+    require(type(value) in (int, float) and math.isfinite(value), "missing or nonfinite measurement")
+    return value
+
+
+def stadium(row):
+    require(row.get("Verified Schedule") is True and not row.get("Weather Coordinates Conflict"),
+            "unverified or conflicting venue")
+    pinned = STADIUMS.get(str(row["Venue ID"]))
+    coords = row.get("Latitude"), row.get("Longitude")
+    if pinned:
+        name, location, lat, lon, zone, feature = pinned
+        require((row["Stadium"], row["Location"]) == (name, location), "venue identity conflict")
+        if all(v is not None for v in coords):
+            require(max(abs(numeric(v) - p) for v, p in zip(coords, (lat, lon))) < 0.002,
+                    "venue coordinates disagree with stadium")
+        return lat, lon, zone, "https://www.openstreetmap.org/" + feature
+    require(row.get("Weather Coordinates Source") and all(v is not None for v in coords),
+            "missing verified venue coordinates")
+    lat, lon = map(numeric, coords)
+    require(-90 < lat < 90 and -180 < lon < 180, "invalid venue coordinates")
+    return lat, lon, None, row["Weather Coordinates Source"]
+
+
+def fetch(url):
+    req = Request(url, headers={"Accept": "application/geo+json", "User-Agent": "EZPZ-NCAAF-Builder (ezpzpicks.com)"})
+    with urlopen(req, timeout=6) as response:
+        require(response.geturl() == url, "unexpected NWS response URL")
+        body = response.read(1_000_001)
+    require(len(body) <= 1_000_000, "oversized NWS response")
+    return json.loads(body)
+
+
+def inside_grid(geometry, lon, lat):
+    if geometry["type"] != "Polygon" or len(geometry["coordinates"]) != 1:
+        return False
+    ring = geometry["coordinates"][0]
+    if len(ring) < 4 or ring[0] != ring[-1]:
+        return False
+    inside = False
+    for (x, y), (xx, yy) in zip(ring, ring[1:]):
+        if (y > lat) != (yy > lat) and lon < x + (lat - y) * (xx - x) / (yy - y):
+            inside = not inside
+    return inside
+
+
+def _forecast(row, read, clock):
+    kickoff = instant(row["Game Time"])
+    lat, lon, zone, source = stadium(row)
+    lat, lon = round(lat, 4), round(lon, 4)
+    url = f"{NWS}/points/{lat},{lon}"
+    point = read(url)
+    p = point["properties"]
+    require(point["id"] == p["@id"] == url and point["geometry"] == {"type": "Point", "coordinates": [lon, lat]},
+            "NWS point identity conflict")
+    require(re.fullmatch(r"[A-Z0-9]{3}", p["gridId"]) and all(type(p[k]) is int for k in ("gridX", "gridY")),
+            "invalid NWS grid")
+    hourly = f"{NWS}/gridpoints/{p['gridId']}/{p['gridX']},{p['gridY']}/forecast/hourly"
+    require(p["forecastHourly"] == hourly, "NWS hourly grid conflict")
+    require(not zone or zone == p["timeZone"], "venue timezone conflict")
+    local = ZoneInfo(p["timeZone"])
+    product = read(hourly)
+    received = clock()
+    require(received.utcoffset() is not None and received < kickoff, "forecast received after kickoff")
+    require(inside_grid(product["geometry"], lon, lat), "hourly grid does not contain venue")
+    data = product["properties"]
+    require(data["units"] == "us" and data["forecastGenerator"] == "HourlyForecastGenerator", "wrong forecast product")
+    issued, generated = instant(data["updateTime"]), instant(data["generatedAt"])
+    require(received - timedelta(hours=6) <= issued <= generated <= received
+            and received - generated <= timedelta(hours=1), "stale or inconsistent forecast issue time")
+    selected = [r for r in data["periods"] if instant(r["startTime"]) <= kickoff < instant(r["endTime"])]
+    require(len(selected) == 1, "no unique kickoff hour")
+    period = selected[0]
+    start, end = instant(period["startTime"]), instant(period["endTime"])
+    require(end - start == timedelta(hours=1) and not (start.minute or start.second or start.microsecond)
+            and all(t.utcoffset() == t.astimezone(local).utcoffset() for t in (start, end)), "wrong venue hour")
+    require(period["temperatureUnit"] == "F", "wrong temperature unit")
+    temp = numeric(period["temperature"])
+    wind = re.fullmatch(r"(\d+(?:\.\d+)?) mph", period["windSpeed"])
+    require(wind is not None, "missing or ambiguous wind in mph")
+    wind = numeric(float(wind[1]))
+    pop = period["probabilityOfPrecipitation"]
+    require(pop["unitCode"] == "wmoUnit:percent", "wrong precipitation unit")
+    pct = numeric(pop["value"])
+    require(0 <= pct <= 100, "invalid precipitation probability")
+    return {"temperature_f": temp, "wind_mph": wind, "precipitation_probability": pct / 100,
+            "game_id": row["Game ID"], "venue_id": row["Venue ID"], "venue_coordinates_source": source,
+            "kickoff": kickoff.isoformat(), "point": url, "hourly": hourly, "timezone": local.key,
+            "start": start.isoformat(), "end": end.isoformat(), "issued": issued.isoformat(),
+            "generated": generated.isoformat(), "received": received.isoformat()}
+
+
+def fixture_forecast(row, read=fetch, clock=lambda: datetime.now(timezone.utc)):
+    try:
+        return _forecast(row, read, clock)
+    except (OSError, LookupError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise ValueError(f"New outdoor fixture requires a verified kickoff-hour forecast: {exc}") from exc

@@ -1,7 +1,9 @@
 """Admit a missing ESPN event to the scheduled builder's in-memory model schedule."""
 from collections import defaultdict
 import json
+from functools import lru_cache
 from time import monotonic
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 from shared.ncaaf_schedule_clock import resolve_schedule, utc_clock
@@ -20,6 +22,47 @@ def fetch_team_schedule(team_id, season, season_type):
         return json.loads(payload)
 
 
+def group_path(season, season_type, group):
+    if not str(group).isascii() or not str(group).isdigit():
+        raise ValueError("invalid_group_id")
+    return f"/v2/sports/football/leagues/college-football/seasons/{season}/types/{season_type}/groups/{group}"
+
+
+def fetch_group(group, season, season_type):
+    url = "https://sports.core.api.espn.com" + group_path(season, season_type, group)
+    with urlopen(url + "?lang=en&region=us", timeout=5) as response:
+        raw = response.read(64001)
+    if len(raw) > 64000:
+        raise ValueError("oversized_group_record")
+    return json.loads(raw)
+
+
+def group_ref(record, key, path):
+    url = urlsplit(record.get(key, "") if key == "$ref" else (record.get(key) or {}).get("$ref", ""))
+    return (url.scheme in ("http", "https") and url.netloc == "sports.core.api.espn.com"
+            and url.path == path)
+
+
+def verified_membership(school, comp, season, season_type, get_group):
+    groups = school.get("groups") or {}
+    parent = str((groups.get("parent") or {}).get("id", ""))
+    if parent == "80":
+        return True
+    division = str(groups.get("id", ""))
+    if groups.get("isConference") is not False or not parent.isdigit() or parent == division:
+        return False
+    competitor = next(c for c in comp["competitors"] if str(c["id"]) == str(school["id"]))
+    if str(competitor["team"].get("conferenceId", "")) != parent:
+        return False
+    for child, ancestor, conference in ((division, parent, False), (parent, "80", True)):
+        record = get_group(child, season, season_type)
+        if (str(record.get("id")) != child or record.get("isConference") is not conference
+                or not group_ref(record, "$ref", group_path(season, season_type, child))
+                or not group_ref(record, "parent", group_path(season, season_type, ancestor))):
+            return False
+    return True
+
+
 def ordered_teams(comp):
     teams = comp.get("competitors") or []
     if len(teams) != 2 or {t.get("homeAway") for t in teams} != {"away", "home"}:
@@ -31,13 +74,13 @@ def ordered_teams(comp):
     return tuple((str(sides[side]["id"]), str(sides[side]["location"])) for side in ("away", "home"))
 
 
-def confirm_team(data, team, event, comp, ordered, clock):
+def confirm_team(data, team, event, comp, ordered, clock, get_group):
     school = data["team"]
     season, season_type = event["season"]["year"], event["season"]["type"]
     if ((str(school["id"]), school["location"]) != team or data["season"]["year"] != season
             or data["season"]["type"] != season_type):
         raise ValueError("team_season_identity_conflict")
-    if str((school.get("groups") or {}).get("parent", {}).get("id")) != "80":
+    if not verified_membership(school, comp, season, season_type, get_group):
         raise ValueError("unverified_fbs_membership")
     events = data["events"]
     matches = [e for e in events if str(e["id"]) == str(event["id"])]
@@ -52,6 +95,7 @@ def confirm_team(data, team, event, comp, ordered, clock):
             or match["seasonType"]["type"] != season_type or match["week"]["number"] != event["week"]["number"]
             or fixture.get("neutralSite") is not comp["neutralSite"]
             or fixture["venue"].get("fullName") != comp["venue"]["fullName"]
+            or (fixture["venue"].get("id") and str(fixture["venue"]["id"]) != str(comp["venue"]["id"]))
             or (status.get("state"), status.get("name"), status.get("completed")) != ("pre", "STATUS_SCHEDULED", False)):
         raise ValueError("team_schedule_event_conflict")
     # Use the latest played game on this school's schedule, never the previous meeting of the pair.
@@ -71,7 +115,7 @@ def confirm_team(data, team, event, comp, ordered, clock):
     return round(min(30.0, (clock - max(previous)).total_seconds() / 86400), 1)
 
 
-def new_row(event, get_team, stored):
+def new_row(event, get_team, stored, get_group):
     comp = event["competitions"][0]
     clock = utc_clock(comp["date"])
     teams = ordered_teams(comp)
@@ -93,19 +137,31 @@ def new_row(event, get_team, stored):
     # matchup fields (scores, lines, weather, personnel or rest) from another game.
     venue_rows = [r for r in stored if number(r.get("Season")) == season
                   and str(r.get("Venue ID")) == row["Venue ID"] and r.get("Stadium") == row["Stadium"]]
-    for field in ("Latitude", "Longitude", "Elevation", "Capacity"):
+    # Keep coordinates from a single, identically identified stadium record.
+    coordinates = {(lat, lon) for r in venue_rows if row["Location"] and r.get("Location") == row["Location"]
+                   if (lat := number(r.get("Latitude"))) is not None and (lon := number(r.get("Longitude"))) is not None}
+    lat, lon = number(address.get("latitude")), number(address.get("longitude"))
+    if lat is not None and lon is not None:
+        coordinates.add((lat, lon))
+    if len(coordinates) == 1:
+        row["Latitude"], row["Longitude"] = coordinates.pop()
+        row["Weather Coordinates Source"] = ("ESPN event venue" if lat is not None and lon is not None
+                                             else "same season, venue ID, stadium and city in cached schedule")
+    elif coordinates:
+        row["Weather Coordinates Conflict"] = True
+    for field in ("Elevation", "Capacity"):
         values = {v for r in venue_rows if (v := number(r.get(field))) is not None}
         if len(values) == 1:
             row[field] = values.pop()
     for side, team in zip(("Away", "Home"), teams):
         data = get_team(team[0], season, season_type)
-        row[f"{side} Rest"] = confirm_team(data, team, event, comp, teams, clock)
+        row[f"{side} Rest"] = confirm_team(data, team, event, comp, teams, clock, get_group)
         row[f"{side} Team"] = team[1]
         row[f"{side} Classification"] = "fbs"
     return row
 
 
-def resolve_builder_schedule(stored, official, day, now, get_team=fetch_team_schedule):
+def resolve_builder_schedule(stored, official, day, now, get_team=fetch_team_schedule, get_group=fetch_group):
     schedule, issues = resolve_schedule(stored, official, day)
     by_id = defaultdict(list)
     active_pairs = defaultdict(set)
@@ -131,6 +187,12 @@ def resolve_builder_schedule(stored, official, day, now, get_team=fetch_team_sch
             raise ValueError("team_schedule_time_budget")
         return get_team(*args)
 
+    @lru_cache(maxsize=32)
+    def read_group(*args):
+        if monotonic() >= deadline:
+            raise ValueError("group_time_budget")
+        return get_group(*args)
+
     for issue in issues:
         if issue["category"] != "missing_cached_event_id":
             continue
@@ -147,7 +209,7 @@ def resolve_builder_schedule(stored, official, day, now, get_team=fetch_team_sch
             if len(active_pairs[pair]) != 1 or any(
                     pair_key(r) == pair and str(r.get("Game Date")) == day for r in stored):
                 raise ValueError("ambiguous_event_ids")
-            row = new_row(event, read_team, stored)
+            row = new_row(event, read_team, stored, read_group)
             # Apply the incumbent exact-ID, ordered teams, date, clock and status checks again.
             confirmed, _ = resolve_schedule([row], [event], day)
             if len(confirmed) != 1:

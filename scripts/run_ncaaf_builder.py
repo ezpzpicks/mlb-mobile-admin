@@ -24,6 +24,7 @@ from shared.ncaaf_auto_builder import (
     pair_key, protected_matchup, save_once,
 )
 from shared.ncaaf_schedule_clock import candidate, fetch_scoreboard
+from shared.ncaaf_fixture_weather import fixture_forecast
 from shared.ncaaf_new_fixture import resolve_builder_schedule
 from shared.college_market_lines import fetch_covers_markets, missing_schedule_games
 
@@ -82,7 +83,6 @@ def ratings_for_week(builder, season, week, db, commit):
 
 def compute(builder, schedule, market, ratings):
     import pandas as pd
-    from math import isfinite
     from builders import cfb_covers
     for kind in ("starters", "injuries"):
         cfb_covers._pending(builder, kind).clear()
@@ -106,11 +106,12 @@ def compute(builder, schedule, market, ratings):
         personnel[side] = builder.default_personnel(team, rating, season, week, str(game["Game ID"]), live_candidate=True)
         if recovered and getattr(personnel[side], "_covers_personnel_ready", False) is not True:
             raise ValueError(f"New fixture requires verified starters/injuries for {team}")
-    environment = builder.build_environment(game, season)
-    # Match the interactive builder's same-day outdoor weather gate before admitting a new ID.
-    if recovered and not any(mark in str(environment.roof).lower() for mark in ("indoor", "dome", "closed")):
-        if not all(isfinite(float(getattr(environment, field))) for field in ("temperature", "wind", "precipitation_probability")):
-            raise ValueError("New outdoor fixture requires a complete weather forecast")
+    if recovered and schedule.get("Roof") != "Indoor/Dome":
+        forecast = fixture_forecast(schedule)
+        environment = builder.build_fixture_environment(game, season, forecast)
+        emit("new_fixture_weather", **forecast)
+    else:
+        environment = builder.build_environment(game, season)
     result = builder.evaluate_game(
         game, ratings, personnel["away"], personnel["home"], environment,
         market.home_spread, market.total, 0, 0,
