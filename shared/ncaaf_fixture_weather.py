@@ -10,6 +10,7 @@ NWS = "https://api.weather.gov"
 # Stadium feature coordinates © OpenStreetMap contributors (ODbL).
 # https://www.openstreetmap.org/copyright ; feature IDs allow independent review.
 STADIUMS = {
+    "3628": ("Bank of America Stadium", "Charlotte, NC", 35.2257740, -80.8528276, "America/New_York", "way/180768146"),
     "3992": ("Williams Stadium (VA)", "Lynchburg, VA", 37.3543075, -79.1749196, "America/New_York", "way/897718684"),
     "3971": ("University Stadium (NM)", "Albuquerque, NM", 35.0669178, -106.6282458, "America/Denver", "way/664199247"),
     "3608": ("Allen E. Paulson Stadium", "Statesboro, GA", 32.4121444, -81.7833368, "America/New_York", "way/182052552"),
