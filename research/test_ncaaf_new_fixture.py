@@ -143,3 +143,43 @@ def test_new_fixture_uses_the_scheduled_compute_entry_point(missing, monkeypatch
             compute(builder,row,market,ratings)
     else:
         assert compute(builder,row,market,ratings)["projection"]["matchup_projection_applied"]
+
+
+@pytest.mark.parametrize("status,expected_calls,admitted", [
+    (503, 3, True), (403, 1, False), (429, 1, False),
+])
+def test_schedule_transport_retry(status, expected_calls, admitted):
+    from urllib.error import HTTPError
+    old, event, schools = inputs(FIXTURES[-1])
+    calls = []
+
+    def fetch(team, year, season_type):
+        calls.append(team)
+        if len(calls) == 1:
+            raise HTTPError("https://example.invalid", status, "unavailable", {}, None)
+        return schools[team]
+
+    rows, issues = resolve_builder_schedule([old], [event], DAY, NOW, fetch)
+    assert bool(rows) == admitted
+    assert len(calls) == expected_calls
+    if admitted:
+        assert calls[0] == calls[1] != calls[2]
+    else:
+        assert f"id={calls[0]} season=2026 type=2 HTTP {status} attempt=1" in issues[0]["reason"]
+
+
+def test_single_retry_cannot_replace_second_school():
+    from urllib.error import URLError
+    old, event, schools = inputs(FIXTURES[-1])
+    calls = []
+
+    def fetch(team, year, season_type):
+        calls.append(team)
+        if len(calls) == 2:
+            return schools[team]
+        raise URLError(TimeoutError())
+
+    rows, issues = resolve_builder_schedule([old], [event], DAY, NOW, fetch)
+    assert calls[0] == calls[1] != calls[2]
+    assert len(calls) == 3 and not rows
+    assert f"id={calls[2]} season=2026 type=2 TimeoutError attempt=1" in issues[0]["reason"]
