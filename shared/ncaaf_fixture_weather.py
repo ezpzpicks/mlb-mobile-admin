@@ -97,8 +97,12 @@ def _forecast(row, read, clock):
     data = product["properties"]
     require(data["units"] == "us" and data["forecastGenerator"] == "HourlyForecastGenerator", "wrong forecast product")
     issued, generated = instant(data["updateTime"]), instant(data["generatedAt"])
-    require(received - timedelta(hours=6) <= issued <= generated <= received
-            and received - generated <= timedelta(hours=1), "stale or inconsistent forecast issue time")
+    clocks = (f"issued={issued.isoformat()}, generated={generated.isoformat()}, "
+              f"received={received.isoformat()}, hourly={hourly}")
+    require(issued >= received - timedelta(hours=6), f"forecast update older than six hours: {clocks}")
+    require(issued <= generated, f"forecast generated before update: {clocks}")
+    require(generated <= received, f"forecast generated after receipt: {clocks}")
+    require(received - generated <= timedelta(hours=1), f"forecast generation older than one hour: {clocks}")
     selected = [r for r in data["periods"] if instant(r["startTime"]) <= kickoff < instant(r["endTime"])]
     require(len(selected) == 1, "no unique kickoff hour")
     period = selected[0]
