@@ -1,0 +1,68 @@
+{
+  "https://api.weather.gov/points/35.2258,-80.8528": {
+    "id": "https://api.weather.gov/points/35.2258,-80.8528",
+    "geometry": {
+      "type": "Point",
+      "coordinates": [
+        -80.8528,
+        35.2258
+      ]
+    },
+    "properties": {
+      "@id": "https://api.weather.gov/points/35.2258,-80.8528",
+      "gridId": "GSP",
+      "gridX": 118,
+      "gridY": 65,
+      "forecastHourly": "https://api.weather.gov/gridpoints/GSP/118,65/forecast/hourly",
+      "timeZone": "America/New_York"
+    }
+  },
+  "https://api.weather.gov/gridpoints/GSP/118,65/forecast/hourly": {
+    "geometry": {
+      "type": "Polygon",
+      "coordinates": [
+        [
+          [
+            -80.8535,
+            35.218
+          ],
+          [
+            -80.8506,
+            35.2403
+          ],
+          [
+            -80.878,
+            35.2427
+          ],
+          [
+            -80.8808,
+            35.2203
+          ],
+          [
+            -80.8535,
+            35.218
+          ]
+        ]
+      ]
+    },
+    "properties": {
+      "units": "us",
+      "forecastGenerator": "HourlyForecastGenerator",
+      "updateTime": "2026-12-05T10:09:03+00:00",
+      "generatedAt": "2026-12-05T12:42:05+00:00",
+      "periods": [
+        {
+          "startTime": "2026-12-05T12:00:00-05:00",
+          "endTime": "2026-12-05T13:00:00-05:00",
+          "temperatureUnit": "F",
+          "temperature": 73,
+          "windSpeed": "5 mph",
+          "probabilityOfPrecipitation": {
+            "unitCode": "wmoUnit:percent",
+            "value": 1
+          }
+        }
+      ]
+    }
+  }
+}
