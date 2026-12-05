@@ -252,7 +252,9 @@ def checked_depth(depth, game, inactives, now):
 def weekly_inputs(builder, db, season, week, *, now, commit, on_event):
     from builders import nfl_slot_matchups as slots
     from builders import nfl_prop_matchup_research as prop_research
-    key = f"weekly:{builder.MODEL_VERSION}:{SPREAD_VERSION}:{prop_research.VERSION}:{season}:{week}"
+    # Retain the deployed core cache key so this report-only release does not
+    # force a cold rebuild of ratings or player profiles right before kickoff.
+    key = f"weekly:{builder.MODEL_VERSION}:{SPREAD_VERSION}:nfl-prop-matchup-research-v1:{season}:{week}"
     cached = db.cached(key)
     if cached and timedelta(0) <= now - datetime.fromisoformat(cached[0]) <= timedelta(hours=36):
         data = cached[1]
@@ -272,7 +274,6 @@ def weekly_inputs(builder, db, season, week, *, now, commit, on_event):
             "defense_profiles": records(builder._defense_position_profiles(season, week)),
             "player_values": builder._blend_player_values(season, week),
             "slot_history": records(slots._slot_history(builder, season, max(0, week - 1))),
-            "prop_research": prop_research.load_context(builder, season, week),
             "schedules": {str(y): records(builder._schedule_for_season(y)) for y in range(season - builder.HOME_FIELD_LOOKBACK_SEASONS, season + 1)}}
         if not data["profiles"] or not data["defense_profiles"]:
             raise SourceError("NFL player or opponent profiles are unavailable.")
@@ -282,8 +283,30 @@ def weekly_inputs(builder, db, season, week, *, now, commit, on_event):
     builder._load_player_stats_season = lambda year: pd.DataFrame(data["stats"][str(year)]) if str(year) in data["stats"] else stats_loader(year)
     builder._schedule_for_season = lambda year, refresh=False: pd.DataFrame(data["schedules"][str(year)]) if str(year) in data["schedules"] else schedule_loader(year, refresh=refresh)
     slots._HISTORY_CACHE[(season, max(0, week - 1))] = pd.DataFrame(data["slot_history"], columns=["season", "week", "team", "opponent", "slot", "player", "market", "actual"])
-    prop_research.CACHE[(int(season), int(week))] = data["prop_research"]
-    return {**data, "input_cache_key": key, "input_observed_at": input_observed_at, "ratings": pd.DataFrame(data["ratings"]), "profiles": pd.DataFrame(data["profiles"]), "defense_profiles": pd.DataFrame(data["defense_profiles"])}
+    # Research is not a prerequisite for saving the native forecast. Keep its
+    # separately versioned cache and never turn an outage into a 36-hour hit.
+    research_cache_key = f"prop-research:{prop_research.VERSION}:{season}:{week}"
+    mem_key = (int(season), int(week))
+    if prop_research.CACHE.get(mem_key, {}).get("unavailable"):
+        prop_research.CACHE.pop(mem_key)
+    try:
+        prior = db.cached(research_cache_key)
+        if prior and timedelta(0) <= now - datetime.fromisoformat(prior[0]) <= timedelta(hours=36):
+            context = prior[1]
+        else:
+            context = prop_research.load_context(builder, season, week)
+            if commit and not context.get("unavailable"):
+                try:
+                    db.cache(research_cache_key, context, now)
+                except Exception as exc:
+                    on_event("prop_matchup_research_cache_unavailable", error=type(exc).__name__)
+        if not isinstance(context, dict):
+            raise ValueError("Invalid prop matchup research context.")
+    except Exception as exc:
+        on_event("prop_matchup_research_unavailable", error=type(exc).__name__)
+        context = prop_research.unavailable_context(season, week)
+    prop_research.CACHE[mem_key] = context
+    return {**data, "prop_research": context, "input_cache_key": key, "input_observed_at": input_observed_at, "ratings": pd.DataFrame(data["ratings"]), "profiles": pd.DataFrame(data["profiles"]), "defense_profiles": pd.DataFrame(data["defense_profiles"])}
 
 
 def environment(builder, game):
@@ -420,7 +443,8 @@ def compute(builder, game, market, weekly, depth, props, *, now, phase, depth_at
     base = builder._build_game_prop_rows(game["Away Team"], game["Home Team"], lineups["Away"], lineups["Home"], weekly["profiles"], weekly["defense_profiles"], ratings["Away"], ratings["Home"], projection, weather_adjustment, market_total=market.total, home_spread=market.home_spread)
     if "_matchup_game_context" in base:
         for context in base["_matchup_game_context"]:
-            context["weather"] = weather
+            if isinstance(context, dict):
+                context["weather"] = weather
     quoted, matched = apply_quotes(base, game, props, now=now)
     evaluated = builder._evaluate_prop_rows(quoted)
     # Keep availability outside the market-grade formula; an unconfirmed player
