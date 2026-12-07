@@ -9,8 +9,10 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
+import logging
 
 from builders.cfb_market_relative_matchups import SOURCE_URL, finite, fingerprint, instant
+from builders.cfb_standalone_projection import MODEL_VERSION as STANDALONE_MODEL, active_for, project_live
 
 MODEL_VERSION = "cfb-v3.0-sp-matchup-projection-2026-11-14"
 PROJECTION_POLICY = "ncaaf-sp-projection-2026-11-14-v4"
@@ -103,6 +105,21 @@ def install_matchup_projection(builder):
                 "home":builder._rating_row(ratings,str(game["Home Team"])),
                 "legacy_projection_error":str(exc)}
         legacy = {k:deepcopy(result.get(k)) for k in ("away_points","home_points","margin","total","possessions")}
+        if str(game.get("Game ID", "")).isdigit() and active_for(game.get("Game Time")):
+            result["standalone_trial"] = True
+            try:
+                projection = project_live(game)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Standalone NCAAF inputs unavailable for %s: %s",
+                                                    game.get("Game ID"), exc)
+                result["standalone_inputs_unavailable"] = True
+            else:
+                result.update({k: projection[k] for k in ("away_points", "home_points", "margin", "total")})
+                result.update(possessions=projection["expected_tempo"], matchup_projection=projection,
+                    matchup_projection_applied=True, matchup_projection_legacy=legacy,
+                    projection_engine=STANDALONE_MODEL, projection_status="Standalone drive matchup projection",
+                    margin_calibration=0., total_calibration=0.)
+                return result
         try:
             from builders.cfb_sp_ratings import load_population
             from builders.cfb_matchup_grades import collect_factors
@@ -126,7 +143,8 @@ def install_matchup_projection(builder):
             result.update(possessions=projection["expected_tempo"],matchup_factors=factors,
                 matchup_projection=projection,matchup_projection_applied=True,
                 matchup_projection_legacy=legacy,projection_engine=MODEL_VERSION,
-                projection_status="Provisional matchup projection",margin_calibration=0.,total_calibration=0.)
+                projection_status=("Standalone inputs unavailable; SP+ fallback" if result.get("standalone_inputs_unavailable")
+                                   else "Provisional matchup projection"),margin_calibration=0.,total_calibration=0.)
         except Exception as exc:
             result.update(matchup_projection_applied=False,matchup_projection_legacy=legacy,
                 matchup_projection={"status":"unavailable","reason":str(exc)},
@@ -147,6 +165,11 @@ def install_matchup_projection(builder):
             values.update({label:round(finite(p[key]),4) for label,key in
                 (("Projected Away","away_points"),("Projected Home","home_points"),
                  ("Projected Margin","margin"),("Projected Total","total"))})
+        if p.get("projection_engine") == STANDALONE_MODEL:
+            values.update({"Model Version": STANDALONE_MODEL,
+                "Spread Pick": result["spread"]["pick"], "Spread Edge": result["spread"]["model_edge_points"],
+                "Total Pick": result["total_market"]["pick"], "Total Edge": result["total_market"]["model_edge_points"],
+                "Spread Probability": "", "Total Probability": "", "ML Probability": ""})
         for key,value in values.items():frame.at[frame.index[0],key]=value
         return frame.reindex(columns=builder.SLATE_COLUMNS).astype(object)
 

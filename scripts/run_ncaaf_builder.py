@@ -242,7 +242,7 @@ def run(args):
                      spread=slate["Spread Pick"], spread_grade="Ungraded preview" if preview else slate["Spread Grade"],
                      total=slate["Total Pick"], total_grade="Ungraded preview" if preview else slate["Total Grade"],
                      projected_away=slate["Projected Away"], projected_home=slate["Projected Home"],
-                     model_version=builder.MODEL_VERSION, assumed_odds=ASSUMED_ODDS,
+                     model_version=slate.get("Model Version") or builder.MODEL_VERSION, assumed_odds=ASSUMED_ODDS,
                      line_source=market.source)
             except Exception as exc:
                 failures += 1
