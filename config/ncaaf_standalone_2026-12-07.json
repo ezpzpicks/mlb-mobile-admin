@@ -1,0 +1,112 @@
+{
+  "model_version": "cfb-v3.1-standalone-drive-matchup-2026-12-07",
+  "effective_et": "2026-12-07",
+  "training_seasons": [
+    2023,
+    2024
+  ],
+  "models": {
+    "pace": {
+      "intercept": 8.080342679169213,
+      "weights": {
+        "mean_prior_drives": 0.5972880230316964,
+        "prior_drive_gap": -0.030701051383050727,
+        "combined_seconds_per_drive": -0.03458496090549279,
+        "combined_plays_per_drive": 0.6653377946337248,
+        "pass_share": 0.36050882277697865,
+        "turnover_rate": -6.104922734344658,
+        "abs_score_rating_gap": -0.0029717409138201403,
+        "neutral": 0.22784826279687467
+      },
+      "n": 1296,
+      "fill": {
+        "mean_prior_drives": 11.181524202012296,
+        "prior_drive_gap": 0.4752260071147507,
+        "combined_seconds_per_drive": 317.3536607870626,
+        "combined_plays_per_drive": 11.958447150414012,
+        "pass_share": 0.4663367595036225,
+        "turnover_rate": 0.11174130402095572,
+        "abs_score_rating_gap": 4.58298772597216,
+        "neutral": 0.0
+      }
+    },
+    "margin": {
+      "intercept": -2.0143689843311976,
+      "weights": {
+        "score_rating": 0.5479030962998659,
+        "fitted_drive_points": 0.44413841713935714,
+        "venue": 2.898962058503386,
+        "match_pass_yards": 0.972014195060191,
+        "match_rush_yards": 4.422969540309873,
+        "match_pass_explosive": -57.972199951965266,
+        "match_rush_explosive": -101.90753809929198,
+        "match_turnover": 50.925028167997276,
+        "drive_finish": 9.265425482977104,
+        "week_EPA": 6.196371239049678,
+        "week_FEI": 1.6407253652899554,
+        "week_special": -0.008603518128532297,
+        "expected_field": 0.09422906110836268,
+        "rest": 0.0065494397391114515
+      },
+      "n": 1315,
+      "fill": {
+        "score_rating": 2.8792482971170443,
+        "fitted_drive_points": 2.4524348924542356,
+        "venue": 1.0,
+        "match_pass_yards": 0.02229082685341588,
+        "match_rush_yards": -0.00739120912559077,
+        "match_pass_explosive": 0.00039692129197488324,
+        "match_rush_explosive": 5.279923513540341e-05,
+        "match_turnover": -0.0001581214903105116,
+        "drive_finish": 0.004125496307309073,
+        "week_EPA": 0.006163269407193361,
+        "week_FEI": 0.0705324636981014,
+        "week_special": 0.0019354448731272456,
+        "expected_field": 0.06935380277379011,
+        "rest": 0.0
+      }
+    },
+    "total": {
+      "intercept": -2.3075451212831624,
+      "weights": {
+        "score_rating": 0.28788663868964925,
+        "fitted_drive_points": 0.3043818503122635,
+        "venue": 1.9650847481668114,
+        "pace": 3.0713018749008936,
+        "abs_margin": 0.08412694973788663,
+        "blowout_tail": -0.3268013231830487,
+        "match_pass_yards": 0.01926196371202061,
+        "match_rush_yards": 2.178311398964654,
+        "match_pass_explosive": -47.53211060988155,
+        "match_rush_explosive": -40.38764930008526,
+        "match_turnover": -0.013614029956159231,
+        "drive_finish": -0.41208428148973836,
+        "week_EPA": 5.572132277703553,
+        "week_FEI": 0.4672102530451706,
+        "week_special": 0.4217794617207672,
+        "expected_field": -0.30969363113037807,
+        "rest": 0.14027835143705655
+      },
+      "n": 1315,
+      "fill": {
+        "score_rating": 52.71014071143941,
+        "fitted_drive_points": 50.66500097475737,
+        "venue": 1.0,
+        "pace": 11.195246179206126,
+        "abs_margin": 4.58298772597216,
+        "blowout_tail": 0.0,
+        "match_pass_yards": 14.88444834931318,
+        "match_rush_yards": 8.228585155215516,
+        "match_pass_explosive": 0.1751781702304258,
+        "match_rush_explosive": 0.12337636273968791,
+        "match_turnover": 0.22530527805054168,
+        "drive_finish": 1.026127352195025,
+        "week_EPA": -0.016514895978320246,
+        "week_FEI": 0.8764571435834042,
+        "week_special": 0.04842378367574196,
+        "expected_field": 58.49271725817809,
+        "rest": 14.291666666666668
+      }
+    }
+  }
+}

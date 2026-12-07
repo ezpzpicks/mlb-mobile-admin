@@ -12,6 +12,7 @@ from builders.cfb_matchup_projection import MODEL_VERSION,FIELD,project_from_fac
 from builders.cfb_matchup_grades import install_matchup_grading
 from builders.cfb_market_relative_matchups import FIELD as COMPARISON_FIELD
 from builders.cfb_market_relative_matchups import from_saved_row
+from builders.cfb_standalone_projection import MODEL_VERSION as STANDALONE_MODEL, project_live
 
 
 NOW=datetime.now(timezone.utc)
@@ -146,6 +147,35 @@ class MatchupProjectionTests(unittest.TestCase):
         self.assertEqual(r["total_market"]["grade"],"No Play")
         self.assertEqual(r["moneyline"]["grade"],"No Play")
         self.assertEqual(r["projection"]["total"],81.)
+
+    def test_standalone_uses_its_own_scores_and_stays_out_of_the_official_tracker(self):
+        builder, game, _ = fake_builder()
+        game.update({"Game ID": "401862844", "Game Time": "2026-12-12T20:00:00Z"})
+        builder.SLATE_COLUMNS += ["Model Version", "Spread Pick", "Spread Edge", "Total Pick", "Total Edge"]
+        install_matchup_projection(builder)
+        install_matchup_grading(builder)
+        forecast = {"model_version": STANDALONE_MODEL, "away_points": 20.5, "home_points": 31.5,
+                    "margin": 11., "total": 52., "expected_tempo": 10.}
+        with patch("builders.cfb_matchup_projection.project_live", return_value=forecast):
+            result = builder.evaluate_game()
+        row = builder.slate_row(result).iloc[0]
+        self.assertEqual(row["Model Version"], STANDALONE_MODEL)
+        self.assertEqual(row["Projected Total"], 52.)
+        self.assertEqual(row["Spread Edge"], 7.5)
+        self.assertEqual(row["Total Edge"], 3.5)
+        self.assertEqual(result["total_market"]["grade"], "No Play")
+        self.assertTrue(builder.tracker_rows(result, True).empty)
+
+    def test_standalone_rejects_a_future_or_same_cutoff_history(self):
+        capture = datetime(2026, 12, 7, 6, tzinfo=timezone.utc)
+        game = {"Game ID": "401862844", "Game Time": "2026-12-12T20:00:00Z",
+                "Away Team": "Away", "Home Team": "Home"}
+        for latest in (capture.timestamp(), capture.timestamp() + 1):
+            with patch("shared.cfb_standalone_inputs.verify_fixture", return_value={}), \
+                 patch("shared.cfb_standalone_inputs.features_for_fixture",
+                       return_value={"latest_history_tip": latest, "input_cutoff": capture.timestamp()}):
+                with self.assertRaisesRegex(ValueError, "history must precede"):
+                    project_live(game, capture)
 
     def test_neutral_site_zeroes_the_full_home_field_adjustment(self):
         builder,game,env=fake_builder();game["Neutral Site"]="True";env.home_field=8.

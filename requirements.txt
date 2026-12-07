@@ -1,5 +1,6 @@
 streamlit>=1.40
 pandas>=2.0
+pyarrow>=14
 numpy>=1.26
 requests>=2.31
 nflreadpy>=0.1.5,<0.2

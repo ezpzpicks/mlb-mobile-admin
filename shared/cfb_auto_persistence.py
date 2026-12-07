@@ -88,7 +88,7 @@ def save_once_transaction(db, builder, result, market, now=None, preview=False):
                   "Away Team": str(game["Away Team"]), "Home Team": str(game["Home Team"]),
                   "Game Label": str(slate.iloc[0]["Game"]), "Saved At": stamp,
                   "Build Source": build_source, "Market Source URL": market.source_url}
-    audit = {**completion, "Model Version": str(builder.MODEL_VERSION),
+    audit = {**completion, "Model Version": str(slate.iloc[0].get("Model Version") or builder.MODEL_VERSION),
              "Market Home Spread": str(market.home_spread), "Market Total": str(market.total),
              "Odds Assumption": str(ASSUMED_ODDS), "Market Captured At": market.captured.isoformat(),
              "Market Game Key": market.source_key}

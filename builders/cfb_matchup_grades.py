@@ -14,6 +14,8 @@ import math
 from pathlib import Path
 import statistics
 
+import pandas as pd
+
 from builders.cfb_sp_ratings import load_population, stamp, team_key
 from builders.cfb_selection_review import apply_selection_review, validate_review
 from builders.cfb_market_relative_matchups import FIELD as MARKET_RELATIVE_FIELD, comparison
@@ -256,6 +258,21 @@ def install_matchup_grading(builder):
     def wrapped_evaluate(*args, **kwargs):
         result = evaluate(*args, **kwargs)
         game, p, sim = result["game"], result["projection"], result["simulation"]
+        if p.get("standalone_trial"):
+            for field in ("spread", "total_market", "moneyline"):
+                result[field].update(grade="No Play",
+                    support=["Paper grades are evaluated using the site's verified pregame market."])
+            if not p.get("standalone_inputs_unavailable"):
+                spread = float(p["margin"]) + float(game["Home Spread"])
+                total = float(p["total"]) - float(game["Total"])
+                host = spread > 0
+                spread_team = game["Home Team" if host else "Away Team"]
+                line = float(game["Home Spread"]) * (1 if host else -1)
+                result["spread"].update(pick=f"{spread_team} {line:+g}" if spread else "No spread edge",
+                                        model_edge_points=abs(spread))
+                result["total_market"].update(pick=f"{'Over' if total > 0 else 'Under'} {float(game['Total']):g}"
+                                              if total else "No total edge", model_edge_points=abs(total))
+            return result
         policy = load_policy()
         try:
             if getattr(builder, "_MATCHUP_PROJECTION_INSTALLED", False) and not p.get("matchup_projection_applied"):
@@ -336,6 +353,8 @@ def install_matchup_grading(builder):
         return frame.reindex(columns=builder.SLATE_COLUMNS)
 
     def wrapped_tracker(result, *args, **kwargs):
+        if result["projection"].get("standalone_trial"):
+            return pd.DataFrame(columns=builder.TRACKER_COLUMNS)
         frame = tracker_rows(result, *args, **kwargs)
         if not frame.empty:
             frame["Grading Policy Version"] = result.get("grading_policy_version", "")
