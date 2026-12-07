@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from builders.ncaam_model import prepare_season_ratings, find_rating, parse_ratings, team_key, timestamp
 from builders.ncaam_matchup_projection import MODEL_VERSION, project
+from builders.ncaam_base_revision import ACTIVE_FROM, MODEL_VERSION as REVISED_MODEL_VERSION, prior_team_moments
 from builders.ncaam_point_edges import load_policy
 from builders.ncaam_lineups import fetch_lineups, fingerprint
 from builders.ncaam_player_impact import POLICY as PLAYER_POLICY, parse_player_bundle, lineup_adjustments, valid_lineup, indexed_player_bundle
@@ -290,6 +291,7 @@ def run(args):
     if not db.is_turso_ready():
         raise ValueError("The existing Turso connection is required.")
     day = str(now.astimezone(ET).date())
+    model_version = REVISED_MODEL_VERSION if day >= ACTIVE_FROM else MODEL_VERSION
     source, observed_at = get(f"https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates={day.replace('-', '')}&groups=50&limit=1000", with_observation=True)
     payload = json.loads(source)
     slate = parse_slate(payload, day)
@@ -302,10 +304,10 @@ def run(args):
         if game["status"] != "STATUS_SCHEDULED" or lead < 10:
             continue
         phase = "pregame" if lead <= 90 else "early"
-        record_id = f"{game['game_id']}|{MODEL_VERSION}|{phase}"
+        record_id = f"{game['game_id']}|{model_version}|{phase}"
         if record_id not in keys:
             pending.append((game, phase, record_id))
-    emit("plan", date=day, pending=len(pending), existing=len(existing), limit=args.limit, model_version=MODEL_VERSION,
+    emit("plan", date=day, pending=len(pending), existing=len(existing), limit=args.limit, model_version=model_version,
          mode="commit" if args.commit else "evaluate" if args.evaluate else "plan")
     if not pending or not (args.commit or args.evaluate):
         return 0
@@ -341,6 +343,13 @@ def run(args):
     if not modeled_slate:
         for game, _, _ in pending: emit('waiting_for_market', game_id=game['game_id'], game=f"{game['away']} @ {game['home']}")
         return 0
+    team_moments = None
+    if model_version == REVISED_MODEL_VERSION:
+        team_ids = {game[f'{side}_id'] for game in modeled_slate for side in ('away', 'home')}
+        settled = store.settled_base_context(db, team_ids, first_day=max(ACTIVE_FROM, f'{season-1}-09-01'),
+            day=day, season=season, as_of=now.isoformat(),
+            reference_version=MODEL_VERSION, revised_version=REVISED_MODEL_VERSION)
+        team_moments = prior_team_moments(team_ids, day, season, settled)
     bundle, player_inputs = load_model_inputs(db, day, season, datetime.now(timezone.utc), args.commit)
     matchup_policy = load_policy()
     spread_policy = matchup_policy
@@ -382,10 +391,14 @@ def run(args):
             # A quote change can change the factor grade's price context even
             # when the independent point projection has not changed.
             inputs['market_quote'] = {'home_spread':market['home_spread'], 'total':market['total'], 'source':market['source']}
+            team_history = None
+            if team_moments is not None:
+                team_history = {side: team_moments[game[f'{side}_id']] for side in ('away', 'home')}
+                inputs['team_response'] = team_history
             # Capture material revisions, preserving earlier forecasts. Observation
             # timestamps alone cannot create another projection or another record.
             digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
-            previous = max((f for f in history if f['gameId'] == game['game_id'] and f['modelVersion'] == MODEL_VERSION and f['phase'] == phase),
+            previous = max((f for f in history if f['gameId'] == game['game_id'] and f['modelVersion'] == model_version and f['phase'] == phase),
                            key=lambda f: (timestamp(f['lockedAt']), f['recordId']), default=None)
             if previous and previous.get('inputDigest') == digest:
                 emit('already_saved', game_id=game['game_id'], phase=phase)
@@ -395,11 +408,13 @@ def run(args):
                 # A -> B -> A must restore A as the newest forecast. Reusing A's
                 # original key would leave B active after an availability reversal.
                 record_id += '|r' + hashlib.sha256(previous['recordId'].encode()).hexdigest()[:12]
-            forecast = project(game, bundle, market, current.isoformat(), lineup_adjustment=adjustment, home_court=home_court)
+            forecast = project(game, bundle, market, current.isoformat(), lineup_adjustment=adjustment,
+                home_court=home_court, team_history=team_history)
             if adjustment:
                 scenarios = []
                 for scenario in adjustment['scenarios']:
-                    alternative = project(game, bundle, market, current.isoformat(), lineup_adjustment=scenario, home_court=home_court)
+                    alternative = project(game, bundle, market, current.isoformat(), lineup_adjustment=scenario,
+                        home_court=home_court, team_history=team_history)
                     scenarios.append({'player':scenario['player'], 'team':scenario['team'], 'homeMarginChange':round(forecast['fair_home_spread']-alternative['fair_home_spread'],2),
                                       'totalChange':round(alternative['total']-forecast['total'],2)})
                 forecast['availability_scenarios'] = scenarios
@@ -409,7 +424,7 @@ def run(args):
                             injury_verified=fresh_lineup, starters_confirmed=False,
                             player_profile_mode=player_inputs.get('profile_mode', 'unavailable') if player_inputs else 'unavailable',
                             availability_as_of=lineup['observedAt'] if lineup else '', availability_source=lineup['sourceUrl'] if lineup else '')
-            forecast.update(recordId=record_id, gameId=game["game_id"], modelVersion=MODEL_VERSION,
+            forecast.update(recordId=record_id, gameId=game["game_id"], modelVersion=model_version,
                             lockedAt=current.isoformat(), tipoff=game["tipoff"], phase=phase, inputDigest=digest)
             try:
                 matchup_grade = capture_grade(forecast, [matchup_benchmark], matchup_references, policy=matchup_policy)
@@ -432,7 +447,7 @@ def run(args):
                 store.upsert_many(db, [(store.FORECASTS,row,True),
                                       (store.MATCHUP_GRADES,grade_storage_row(forecast,matchup_grade,day),True),
                                       (store.SPREAD_GRADES,spread_storage_row(forecast,spread_grade,day),True)])
-            emit("built", game_id=game["game_id"], phase=phase, saved=args.commit, model_version=MODEL_VERSION,
+            emit("built", game_id=game["game_id"], phase=phase, saved=args.commit, model_version=model_version,
                  projected_away=forecast["away_score"], projected_home=forecast["home_score"],
                  line_source=market["source"], neutral_site=game["neutral_site"], grade_policy=forecast["grade_policy"],
                  player_profile_mode=forecast['player_profile_mode'],

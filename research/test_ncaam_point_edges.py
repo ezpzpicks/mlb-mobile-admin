@@ -8,6 +8,7 @@ from builders.ncaam_matchup_projection import (from_captured_inputs, project, MO
     LEGACY_POINT_MODEL_VERSION, ADJUSTED_TEMPO_MODEL_VERSION,
     INITIAL_OFFENSE_BONUS_MODEL_VERSION, POINT_MODEL_VERSIONS, MIRRORED_DEFENSE_MODEL_VERSION)
 from builders.ncaam_point_edges import capture_grades, load_policy
+from builders.ncaam_base_revision import MODEL_VERSION as REVISED_MODEL_VERSION, EMPTY_MOMENTS
 
 LOCK='2026-11-14T12:00:00+00:00'
 TIP='2026-11-14T23:00:00+00:00'
@@ -19,8 +20,9 @@ def forecast(*,court=0.,away=None,home=None,impact=None,home_line=0.,total_line=
     a=away or {'team':'Away','offense':110.,'defense':108.,'tempo':70.}
     h=home or {'team':'Home','offense':115.,'defense':105.,'tempo':70.}
     url='https://barttorvik.com/2027_team_results.csv'
+    history = {side: EMPTY_MOMENTS[:] for side in ('away', 'home')} if model_version == REVISED_MODEL_VERSION else None
     p=from_captured_inputs(a,h,b,as_of=LOCK,tipoff=TIP,source_url=url,home_court_points=court,
-        neutral_site=court==0,lineup_adjustment=impact,model_version=model_version)
+        neutral_site=court==0,lineup_adjustment=impact,model_version=model_version,team_history=history)
     f={'recordId':'synthetic-point-forecast','gameId':'synthetic','modelVersion':model_version,'projection_engine':model_version,
        'lockedAt':LOCK,'tipoff':TIP,'phase':'pregame','away_team':'Away','home_team':'Home',
        'away_rating':a,'home_rating':h,'ratings_source_url':url,'ratings_observed_at':b['observed_at'],

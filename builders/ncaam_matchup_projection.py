@@ -11,6 +11,7 @@ from builders.ncaam_matchup_grades import number, policy_digest, population_benc
 from builders.ncaam_rebounding import matchup_transfer, percentage_matchup_transfer
 from builders.ncaam_overtime import overtime_allowance
 from builders.ncaam_spread_calibration import calibrated_spread, SPREAD_MODEL_VERSION
+from builders.ncaam_base_revision import ACTIVE_FROM, MODEL_VERSION as REVISED_MODEL_VERSION, revise_projection
 
 LEGACY_POINT_MODEL_VERSION = "ncaam-v0.7-matchup-projection-2026-11-14"
 ADJUSTED_TEMPO_MODEL_VERSION = "ncaam-v0.8-adjusted-tempo-2026-11-15"
@@ -27,7 +28,8 @@ TOTAL_MODEL_VERSION = "ncaam-total-core-overtime-2026-11-21-v1"
 POINT_MODEL_VERSIONS = (LEGACY_POINT_MODEL_VERSION, ADJUSTED_TEMPO_MODEL_VERSION,
                         INITIAL_OFFENSE_BONUS_MODEL_VERSION, PRE_REBOUND_MODEL_VERSION,
                         CAPPED_REBOUND_MODEL_VERSION, PERCENTAGE_REBOUND_MODEL_VERSION,
-                        OFFENSE_ONLY_MODEL_VERSION, MIRRORED_DEFENSE_MODEL_VERSION, INDEPENDENT_MODEL_VERSION, MODEL_VERSION)
+                        OFFENSE_ONLY_MODEL_VERSION, MIRRORED_DEFENSE_MODEL_VERSION, INDEPENDENT_MODEL_VERSION,
+                        MODEL_VERSION, REVISED_MODEL_VERSION)
 GRADE_POLICY = "ncaam-point-edge-2026-11-14-v1"
 OFFENSE_BONUS_POLICY = "ncaam-very-strong-offense-progressive-2026-11-16-v2"
 VERY_STRONG_OFFENSE_Z = 1.5
@@ -88,9 +90,16 @@ def mirrored_defense_deduction(defense_z, opponent_offense_z):
 
 def from_captured_inputs(away, home, benchmark, *, as_of, tipoff, source_url,
                          home_court_points, neutral_site, lineup_adjustment=None,
-                         model_version=MODEL_VERSION):
+                         model_version=MODEL_VERSION, team_history=None):
     if model_version not in POINT_MODEL_VERSIONS:
         raise ValueError('Unknown captured point model.')
+    if model_version == REVISED_MODEL_VERSION:
+        if team_history is None:
+            raise ValueError('The revised base requires captured team response inputs.')
+        reference = independent_market_projection(away,home,benchmark,as_of=as_of,tipoff=tipoff,
+            source_url=source_url,home_court_points=home_court_points,neutral_site=neutral_site,
+            lineup_adjustment=lineup_adjustment)
+        return revise_projection(reference, team_history, home_court_points, neutral_site)
     if model_version in (INDEPENDENT_MODEL_VERSION, MODEL_VERSION):
         return independent_market_projection(away,home,benchmark,as_of=as_of,tipoff=tipoff,
             source_url=source_url,home_court_points=home_court_points,neutral_site=neutral_site,
@@ -238,26 +247,30 @@ def independent_market_projection(away, home, benchmark, *, as_of, tipoff, sourc
     return payload
 
 
-def project(game, bundle, market, now, *, lineup_adjustment=None, home_court=None):
+def project(game, bundle, market, now, *, lineup_adjustment=None, home_court=None, team_history=None):
     # Reuse the established venue, source-clock, alias and availability checks.
     # Its previous scores are comparison metadata, not terms in the new score.
     legacy = legacy_project(game,bundle,market,now,lineup_adjustment=lineup_adjustment,home_court=home_court)
     benchmark = population_benchmark(bundle)
-    p = from_captured_inputs(legacy['away_rating'],legacy['home_rating'],benchmark,
-        as_of=now,tipoff=game['tipoff'],source_url=bundle['source_url'],
+    revised = team_history is not None
+    if revised and game['date'] < ACTIVE_FROM:
+        raise ValueError('The revised base applies to slates from December 7, 2026.')
+    model = REVISED_MODEL_VERSION if revised else MODEL_VERSION
+    capture = dict(as_of=now,tipoff=game['tipoff'],source_url=bundle['source_url'],
         home_court_points=legacy['home_court_points'],neutral_site=game['neutral_site'],
-        lineup_adjustment=lineup_adjustment)
+        model_version=model,team_history=team_history)
+    p = from_captured_inputs(legacy['away_rating'],legacy['home_rating'],benchmark,
+        lineup_adjustment=lineup_adjustment,**capture)
     result = deepcopy(legacy)
     # An availability change also affects expected OT. Capture its actual
     # combined-score impact instead of subtracting only regulation points.
     baseline=p
     if any(p['adjustments'][s]['player_points']!=0 for s in ('away','home')):
-        baseline=from_captured_inputs(legacy['away_rating'],legacy['home_rating'],benchmark,
-            as_of=now,tipoff=game['tipoff'],source_url=bundle['source_url'],
-            home_court_points=legacy['home_court_points'],neutral_site=game['neutral_site'])
+        baseline=from_captured_inputs(legacy['away_rating'],legacy['home_rating'],benchmark,**capture)
     result['legacy_forecast'] = {k:legacy[k] for k in
         ('away_score','home_score','fair_home_spread','total','margin_calibration')}
     margin, total = p['margin'], p['total']
+    reference = p['base_revision']['reference'] if revised else p
     spread_gap, total_gap = margin+number(market['home_spread']), total-number(market['total'])
     signed = lambda n:f'{n:+g}' if n else '0'
     result.update(away_score=round(p['away_points'],1),home_score=round(p['home_points'],1),
@@ -266,12 +279,15 @@ def project(game, bundle, market, now, *, lineup_adjustment=None, home_court=Non
         spread_pick=f"{game['home']} {signed(market['home_spread'])}" if spread_gap>=0 else f"{game['away']} {signed(-market['home_spread'])}",
         total_pick=f"{'Over' if total_gap>=0 else 'Under'} {market['total']:g}",
         spread_grade='Research',total_grade='Research',grade_policy=GRADE_POLICY,
-        projection_engine=MODEL_VERSION,matchup_projection=p,
+        projection_engine=model,matchup_projection=p,
         baseline_away_score=baseline['away_points'],baseline_home_score=baseline['home_points'],
         lineup_margin_change=p['margin']-baseline['margin'],lineup_total_change=p['total']-baseline['total'],
         margin_calibration={'policy':SPREAD_MODEL_VERSION,'active':True,
-            'neutral_margin_scale':p['market_models']['spread']['calibration']['parameters']['scale'],
-            'home_court_points':legacy['home_court_points'],'calibrated_home_margin':margin,
+            'neutral_margin_scale':reference['market_models']['spread']['calibration']['parameters']['scale'],
+            'home_court_points':legacy['home_court_points'],'calibrated_home_margin':reference['margin'],
             'reason':'Prior-calibrated strength margin; captured court and personnel effects preserved'},
         model_status='Prior-calibrated B-only spreads; core-plus-overtime totals')
+    if revised:
+        result.update(away_id=game['away_id'], home_id=game['home_id'],
+            model_status='Opponent-strength and pace response spreads; fitted possessions plus expected overtime totals')
     return result

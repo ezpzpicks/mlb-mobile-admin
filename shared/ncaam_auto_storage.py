@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 
 SPORT = "NCAAM"
 FORECASTS = "ncaam_model_forecasts"
@@ -25,6 +26,81 @@ def rows_for_keys(db, dataset, keys):
     data = db._result_rows(db._execute(
         f"SELECT payload_json FROM dataset_rows WHERE sport='NCAAM' AND dataset={q(dataset)} AND date_key IN ({','.join(q(key) for key in sorted(set(keys)))})"))
     return [json.loads(row['payload_json']) for row in data]
+
+
+def settled_base_context(db, team_ids, *, first_day, day, season, as_of, reference_version, revised_version):
+    """Read one pregame base per prior Division I final for the requested teams."""
+    if first_day >= day or not team_ids:
+        return []
+    q = db._sql_text
+    teams = ','.join(q(team) for team in sorted(team_ids))
+    dates = f"date_key >= {q(first_day)} AND date_key < {q(day)}"
+    sql = f"""
+      WITH finals AS (
+        SELECT game_key, date_key, payload_json AS g,
+          json_extract(payload_json,'$."Away Team ID"') AS away_id,
+          json_extract(payload_json,'$."Home Team ID"') AS home_id,
+          julianday(json_extract(payload_json,'$."Game Time"')) AS tip,
+          julianday(json_extract(payload_json,'$."Result Updated"')) AS observed
+        FROM dataset_rows WHERE sport='NCAAM' AND dataset='schedule' AND {dates}
+          AND json_extract(payload_json,'$.Status')='STATUS_FINAL'
+          AND json_extract(payload_json,'$.Completed')='TRUE'
+          AND json_extract(payload_json,'$.Source')='ESPN NCAAM schedule; ScoresAndOdds market lines'
+          AND json_extract(payload_json,'$.Season')={q(season)}
+      ), frozen AS (
+        SELECT game_key, min(julianday(json_extract(doc,'$.market_tracking.decision_as_of'))) AS cutoff
+        FROM (
+          SELECT game_key,json_extract(payload_json,'$."Details JSON"') AS doc
+          FROM dataset_rows WHERE sport='NCAAM' AND dataset='ncaam_market_projection_updates' AND {dates}
+        )
+        WHERE json_extract(doc,'$.market_tracking.final_pregame')=1
+        GROUP BY game_key
+      ), ranked AS (
+        SELECT g, away_id, home_id, games.date_key AS day,
+          coalesce(json_extract(doc,'$.matchup_projection.base_revision.reference'),
+            json_extract(doc,'$.matchup_projection')) AS ref,
+          row_number() OVER (PARTITION BY games.game_key
+            ORDER BY julianday(json_extract(doc,'$.lockedAt')) DESC, forecasts.row_index DESC) AS position
+        FROM finals games JOIN (
+          SELECT game_key, row_index, json_extract(payload_json,'$."Details JSON"') AS doc
+          FROM dataset_rows WHERE sport='NCAAM' AND dataset={q(FORECASTS)} AND {dates}
+        ) forecasts ON forecasts.game_key=games.game_key
+        LEFT JOIN frozen ON frozen.game_key=games.game_key
+        WHERE (away_id IN ({teams}) OR home_id IN ({teams}))
+          AND tip < observed AND observed <= julianday({q(as_of)})
+          AND julianday(json_extract(doc,'$.tipoff'))=tip
+          AND julianday(json_extract(doc,'$.lockedAt'))<tip
+          AND julianday(json_extract(doc,'$.lockedAt'))<=coalesce(frozen.cutoff,tip)
+          AND json_extract(doc,'$.gameId')=json_extract(g,'$."Game ID"')
+          AND json_extract(doc,'$.phase') IN ('early','pregame')
+          AND json_extract(doc,'$.modelVersion') IN ({q(reference_version)},{q(revised_version)})
+          AND json_extract(doc,'$.away_team')=json_extract(g,'$."Away Team"')
+          AND json_extract(doc,'$.home_team')=json_extract(g,'$."Home Team"')
+      )
+      SELECT day,away_id,home_id,
+        json_extract(g,'$."Home Score"') AS home_score,
+        json_extract(g,'$."Away Score"') AS away_score,
+        json_extract(ref,'$.margin') AS reference_margin,
+        json_extract(ref,'$.possessions') AS reference_pace,
+        json_extract(ref,'$.team_inputs') AS team_inputs
+      FROM ranked WHERE position=1 AND json_extract(ref,'$.model_version')={q(reference_version)}
+    """
+    results = []
+    for row in db._result_rows(db._execute(sql)):
+        try:
+            home_score, away_score = int(row['home_score']), int(row['away_score'])
+            pace, margin = float(row['reference_pace']), float(row['reference_margin'])
+            inputs = json.loads(row['team_inputs'])
+            values = [inputs[side][field] for side in ('away', 'home') for field in ('offense', 'defense', 'tempo')]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (home_score > 0 and away_score > 0 and home_score != away_score and 45 < pace < 95
+            and row['away_id'].isdigit() and row['home_id'].isdigit() and row['away_id'] != row['home_id']
+            and all(type(value) in (int, float) and math.isfinite(value) for value in [margin, *values])):
+            results.append(dict(day=row['day'], away_id=row['away_id'], home_id=row['home_id'],
+                actual_margin=home_score-away_score, reference_margin=margin,
+                reference_pace=pace, team_inputs=inputs))
+    return results
 
 
 def upsert(db, dataset, row, *, immutable=False):

@@ -8,7 +8,7 @@ from pathlib import Path
 from builders.ncaam_matchup_grades import number, policy_digest, select_benchmark, stamp
 from builders.ncaam_matchup_projection import (LEGACY_POINT_MODEL_VERSION, CAPPED_REBOUND_MODEL_VERSION,
     PERCENTAGE_REBOUND_MODEL_VERSION,
-    POINT_MODEL_VERSIONS, OFFENSE_BONUS_POLICIES, GRADE_POLICY, MODEL_VERSION, from_captured_inputs)
+    POINT_MODEL_VERSIONS, OFFENSE_BONUS_POLICIES, GRADE_POLICY, MODEL_VERSION, REVISED_MODEL_VERSION, from_captured_inputs)
 from builders.ncaam_spread_calibration import B_ONLY_SELECTION
 
 POLICY_PATH = Path(__file__).resolve().parents[1]/'config/ncaam_point_edge_grades.json'
@@ -37,7 +37,9 @@ def capture_grades(f, benchmarks, *, mode='live', policy=None, published_at=None
         raise ValueError('Grade publication must respect its live/replay clock.')
     p=f['matchup_projection']
     model=f['modelVersion']
-    if model == MODEL_VERSION:
+    revised = model == REVISED_MODEL_VERSION
+    calibrated = model in (MODEL_VERSION, REVISED_MODEL_VERSION)
+    if calibrated:
         if policy.get('spread_selection', B_ONLY_SELECTION) != B_ONLY_SELECTION or t['spread_b_points'] != 5 or t['spread_a_points'] != 7:
             raise ValueError('The calibrated spread model requires the frozen B-only selection policy.')
         policy['spread_selection'] = deepcopy(B_ONLY_SELECTION)
@@ -61,21 +63,23 @@ def capture_grades(f, benchmarks, *, mode='live', policy=None, published_at=None
     away_tempo,home_tempo=(number(f[s+'_rating']['tempo']) for s in ('away','home'))
     national_tempo=number(benchmark['metrics']['tempo']['mean'])
     pace=(away_tempo+home_tempo)/2 if model==LEGACY_POINT_MODEL_VERSION else away_tempo*home_tempo/national_tempo
-    if not 45<pace<95 or not math.isclose(number(p['possessions']),pace,abs_tol=1e-8,rel_tol=0):
+    reference = p['base_revision']['reference'] if revised else p
+    if not 45<pace<95 or not math.isclose(number(reference['possessions']),pace,abs_tol=1e-8,rel_tol=0):
         raise ValueError('Saved pace does not match its projection model.')
     if model!=LEGACY_POINT_MODEL_VERSION:
-        tempo=p.get('tempo_model',{})
+        tempo=reference.get('tempo_model',{})
         if (tempo.get('method')!='adjusted-tempo-ratios-v1' or tempo.get('national_tempo')!=national_tempo
             or not math.isclose(number(tempo.get('away_ratio')),away_tempo/national_tempo,abs_tol=1e-8,rel_tol=0)
             or not math.isclose(number(tempo.get('home_ratio')),home_tempo/national_tempo,abs_tol=1e-8,rel_tol=0)):
             raise ValueError('Saved adjusted-tempo proof is unavailable.')
-    if model in OFFENSE_BONUS_POLICIES:
+    if revised or model in OFFENSE_BONUS_POLICIES:
         # Reconstruct court, players, progressive bonuses and the versioned
         # rebound transfer. Rehashing cannot double or reverse an adjustment.
         expected=from_captured_inputs(f['away_rating'],f['home_rating'],benchmark,
             as_of=f['lockedAt'],tipoff=f['tipoff'],source_url=f['ratings_source_url'],
             home_court_points=f['home_court_points'],neutral_site=f['neutral_site'],
-            lineup_adjustment=f.get('lineup_adjustment'),model_version=model)
+            lineup_adjustment=f.get('lineup_adjustment'),model_version=model,
+            team_history=p['base_revision']['team_history'] if revised else None)
         if expected!=p:
             raise ValueError('Saved scoring adjustments do not match the captured inputs.')
     market=f['market'];quote=stamp(market['as_of'])
@@ -96,18 +100,18 @@ def capture_grades(f, benchmarks, *, mode='live', policy=None, published_at=None
     for name,gap in (('spread',number(p['margin'])+number(market['home_spread'])),('total',number(p['total'])-number(market['total']))):
         edge=abs(gap)
         # Ignore sub-nanopoint cancellation when a quote lands on a cutoff.
-        tier_edge=round(edge,8) if name=='spread' and model==MODEL_VERSION else edge
+        tier_edge=round(edge,8) if name=='spread' and calibrated else edge
         tier='A' if tier_edge>=t[name+'_a_points'] else 'B' if tier_edge>=t[name+'_b_points'] else 'Research'
         side=('home' if gap>0 else 'away' if gap<0 else None) if name=='spread' else ('Over' if gap>0 else 'Under' if gap<0 else None)
         # Null disables the limit; numerical limits retain archived policy behavior.
         limit=t['spread_max_market_line']
         large=name=='spread' and limit is not None and abs(number(market['home_spread']))>=limit
-        outside_band=name=='spread' and model==MODEL_VERSION and not 5.<=tier_edge<7.
+        outside_band=name=='spread' and calibrated and not 5.<=tier_edge<7.
         grade=tier if price_ok and not large and not outside_band else 'Research'
         reason=f"{edge:.2f}-point edge; A >= {t[name+'_a_points']:g}, B >= {t[name+'_b_points']:g}"
         if large:reason='20+ point spreads remain projection-only'
         elif not price_ok:reason='This quote needs separate probability evidence at its price'
-        elif name=='spread' and model==MODEL_VERSION:
+        elif name=='spread' and calibrated:
             reason=f"{edge:.2f}-point edge; {'outside ' if outside_band else ''}B-only spread range 5 to under 7"
         common={'policy_version':policy['version'],'policy_sha256':policy_digest(policy),'policy':deepcopy(policy),
             'grading_basis':'market_point_edge','grade':grade,'edge_grade':tier,'eligible':grade in ('A','B'),
