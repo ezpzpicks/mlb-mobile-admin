@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'builders/nba_*.py'
+      - 'builders/nba_rolling_*.json'
       - 'shared/nba_tracking_storage.py'
       - 'shared/market_grading.py'
       - 'shared/modeling.py'
@@ -19,6 +20,7 @@ on:
     branches: [main]
     paths:
       - 'builders/nba_*.py'
+      - 'builders/nba_rolling_*.json'
       - 'shared/nba_tracking_storage.py'
       - 'shared/market_grading.py'
       - 'shared/modeling.py'

@@ -91,6 +91,13 @@ def run(args):
         if args.commit:
             store.initialize_tracking()
         slate = fetch_slate(str(local.date()))
+        if args.commit or args.evaluate:
+            try:
+                from builders.nba_rolling_writer import update_rolling
+                update_rolling(slate["games"], now, clock, args.commit, emit)
+            except Exception as exc:
+                failures += 1
+                emit("rolling_nba_failed", error=f"{type(exc).__name__}: {exc}")
         for excluded in slate["excluded"]:
             emit("skipped", **excluded)
         keys = store.prediction_keys([g["game_id"] for g in slate["games"]], [*versions.values(), CONDITIONAL_EARLY_VERSION] if availability_mode == "rotowire_html" else list(versions.values()))
