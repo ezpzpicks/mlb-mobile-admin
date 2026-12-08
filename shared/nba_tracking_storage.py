@@ -29,6 +29,41 @@ def initialize_tracking():
     _init(_backend())
 
 
+def _init_rolling(db):
+    db._execute("CREATE TABLE IF NOT EXISTS nba_rolling_forecasts (record_id TEXT PRIMARY KEY, date_key TEXT NOT NULL, game_id TEXT NOT NULL, saved_at TEXT NOT NULL, payload_json TEXT NOT NULL)")
+    db._execute("CREATE INDEX IF NOT EXISTS nba_rolling_by_date ON nba_rolling_forecasts(date_key, game_id, saved_at)")
+    db._execute("CREATE TABLE IF NOT EXISTS nba_rolling_impacts (month TEXT PRIMARY KEY, payload_json TEXT NOT NULL)")
+
+
+def read_rolling(date_key):
+    db = _backend()
+    rows = _read_if_initialized(db,"SELECT payload_json FROM nba_rolling_forecasts WHERE date_key="+db._sql_text(date_key)+" ORDER BY saved_at, record_id")
+    return [json.loads(row["payload_json"]) for row in rows]
+
+
+def save_rolling(record):
+    db = _backend()
+    _init_rolling(db)
+    q = db._sql_text
+    values = ",".join(q(x) for x in (record["recordId"],record["date"],record["gameId"]))
+    sql = ("INSERT INTO nba_rolling_forecasts(record_id,date_key,game_id,saved_at,payload_json) SELECT "
+           + values + ",strftime('%Y-%m-%dT%H:%M:%fZ','now')," + q(_payload(record))
+           + " WHERE julianday('now')<julianday("+q(record["tipoff"])+") ON CONFLICT DO NOTHING RETURNING record_id")
+    return bool(db._result_rows(db._execute(sql)))
+
+
+def read_rolling_impact(month):
+    db = _backend()
+    rows = _read_if_initialized(db,"SELECT payload_json FROM nba_rolling_impacts WHERE month="+db._sql_text(month))
+    return json.loads(rows[0]["payload_json"]) if rows else None
+
+
+def save_rolling_impact(value):
+    db = _backend()
+    _init_rolling(db)
+    db._execute("INSERT INTO nba_rolling_impacts(month,payload_json) VALUES ("+db._sql_text(value["month"])+","+db._sql_text(_payload(value))+") ON CONFLICT DO NOTHING")
+
+
 def _read_if_initialized(db, sql):
     try:
         return db._result_rows(db._execute(sql))

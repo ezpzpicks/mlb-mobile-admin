@@ -1,0 +1,82 @@
+"""Persist new NBA projections from the existing scheduled builder."""
+from datetime import timedelta
+import json
+from pathlib import Path
+
+from builders.nba_live import ET, digest
+from builders.nba_model import timestamp
+from builders.nba_rolling import RollingRatings, VERSION
+from builders.nba_rolling_availability import as_of_rotation_inputs, game_adjustment, game_report, month_impacts, official_report
+from builders.nba_rolling_inputs import historical_inputs
+from shared import nba_tracking_storage as store
+
+
+def game_identity(g):
+    return {"gameId":g["game_id"],"tipoff":g["tipoff"],"away":g["away"]["name"],"home":g["home"]["name"],
+            "awayId":g["away"]["espn_team_id"],"homeId":g["home"]["espn_team_id"]}
+
+
+def update_rolling(games, now, clock, persist, emit):
+    date = now.astimezone(ET).date().isoformat()
+    upcoming = [g for g in games if g["status"]=="STATUS_SCHEDULED" and g["state"]=="pre" and g["time_valid"]
+                and not g["completed"] and timestamp(g["tipoff"],"tipoff") > now+timedelta(minutes=3)]
+    if not upcoming:
+        return
+    season = upcoming[0]["season_year"]
+    if any(g["season_year"] != season for g in upcoming):
+        raise ValueError("NBA slate spans multiple seasons.")
+    saved = store.read_rolling(date)
+    games_by_id = {g["game_id"]:g for g in upcoming}
+    latest = {}
+    for row in saved:
+        g = games_by_id.get(row["gameId"])
+        if g and all(row.get(k)==v for k,v in game_identity(g).items()):
+            latest[row["gameId"]] = row
+    history = None
+    daily = None
+    if len(latest) < len(upcoming):
+        history, opener = historical_inputs(season,date)
+        daily = RollingRatings(history,date,season,opener)
+
+    report = impact = rotations = None
+    near = [g for g in upcoming if timestamp(g["tipoff"],"tipoff")-now <= timedelta(minutes=110)]
+    if near:
+        try:
+            report = official_report(clock())
+            if report and any(game_report(g,report) for g in near):
+                month = date[:7]+"-01"
+                impact = store.read_rolling_impact(month)
+                if impact is None:
+                    if month == "2026-12-01":
+                        impact = json.loads(Path(__file__).with_name("nba_rolling_impact_2026_12.json").read_text())
+                    else:
+                        if history is None:
+                            history,_ = historical_inputs(season,date)
+                        impact = month_impacts(history,season,month)
+                    if persist:
+                        store.save_rolling_impact(impact)
+                rotations = as_of_rotation_inputs(season,date)
+        except Exception as exc:
+            emit("rolling_nba_report_unavailable", error=f"{type(exc).__name__}: {exc}")
+    saved_count = 0
+    for game in upcoming:
+        old = latest.get(game["game_id"])
+        baseline = old["baseline"] if old else daily.project(game)
+        injury = old.get("injury") if old else None
+        if rotations is not None and (listed := game_report(game,report)):
+            fresh = game_adjustment(game,baseline,report,listed,impact,rotations)
+            if fresh and (not injury or timestamp(fresh["reportAt"],"report") >= timestamp(injury["reportAt"],"report")):
+                injury = fresh
+        model = {**game_identity(game),"version":VERSION,"date":date,"baseline":baseline,"injury":injury}
+        id = digest(model)
+        if old and id == old["recordId"]:
+            continue
+        now_at_save = clock()
+        if now_at_save >= timestamp(game["tipoff"],"tipoff")-timedelta(minutes=3):
+            continue
+        record = {**model,"recordId":id,"lockedAt":now_at_save.isoformat(timespec="milliseconds")}
+        inserted = store.save_rolling(record) if persist else False
+        saved_count += int(inserted)
+        emit("rolling_nba_forecast", game_id=game["game_id"], saved=inserted, record_id=id,
+             baseline=baseline, injury_adjusted=injury is not None)
+    emit("rolling_nba_complete", games=len(upcoming), saved=saved_count)

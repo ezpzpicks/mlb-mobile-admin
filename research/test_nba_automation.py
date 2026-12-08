@@ -132,6 +132,7 @@ class ScheduledPersistenceTests(unittest.TestCase):
         self.stack.enter_context(patch.dict(os.environ, {"NBA_AUTO_BUILDER_ENABLED":"1", "NBA_AVAILABILITY_MODE":"injury_feed"}))
         self.stack.enter_context(patch.object(runner, "emit", side_effect=lambda event, **kw:self.events.append((event, kw))))
         self.stack.enter_context(patch.object(runner, "seeds", return_value=[]))
+        self.stack.enter_context(patch("builders.nba_rolling_writer.update_rolling"))
         self.args = SimpleNamespace(commit=True, evaluate=False, ignore_window=True, limit=16)
 
     def tearDown(self):
