@@ -17,14 +17,16 @@ def game_identity(g):
 
 
 def update_rolling(games, now, clock, persist, emit):
-    date = now.astimezone(ET).date().isoformat()
+    day = now.astimezone(ET).date()
+    date = day.isoformat()
     upcoming = [g for g in games if g["status"]=="STATUS_SCHEDULED" and g["state"]=="pre" and g["time_valid"]
-                and not g["completed"] and timestamp(g["tipoff"],"tipoff") > now+timedelta(minutes=3)]
+                and not g["completed"] and timestamp(g["tipoff"],"tipoff").astimezone(ET).date() == day
+                and timestamp(g["tipoff"],"tipoff") > now+timedelta(minutes=3)]
     if not upcoming:
         return
     season = upcoming[0]["season_year"]
-    if any(g["season_year"] != season for g in upcoming):
-        raise ValueError("NBA slate spans multiple seasons.")
+    if season != day.year + (day.month >= 7) or any(g["season_year"] != season for g in upcoming):
+        raise ValueError("NBA slate date and season disagree.")
     saved = store.read_rolling(date)
     games_by_id = {g["game_id"]:g for g in upcoming}
     latest = {}
@@ -39,11 +41,15 @@ def update_rolling(games, now, clock, persist, emit):
         daily = RollingRatings(history,date,season,opener)
 
     report = impact = rotations = None
+    listed_games = {}
     near = [g for g in upcoming if timestamp(g["tipoff"],"tipoff")-now <= timedelta(minutes=110)]
     if near:
         try:
             report = official_report(clock())
-            if report and any(game_report(g,report) for g in near):
+            listed_games = {g["game_id"]: game_report(g, report) for g in upcoming}
+            emit("rolling_nba_report_verified", report_at=report["at"].isoformat(), url=report["url"],
+                 sha256=report["sha256"], matching_games=[game_id for game_id, teams in listed_games.items() if teams])
+            if any(listed_games[g["game_id"]] for g in near):
                 month = date[:7]+"-01"
                 impact = store.read_rolling_impact(month)
                 if impact is None:
@@ -63,16 +69,22 @@ def update_rolling(games, now, clock, persist, emit):
         old = latest.get(game["game_id"])
         baseline = old["baseline"] if old else daily.project(game)
         injury = old.get("injury") if old else None
-        if rotations is not None and (listed := game_report(game,report)):
+        if rotations is not None and (listed := listed_games.get(game["game_id"])):
             fresh = game_adjustment(game,baseline,report,listed,impact,rotations)
-            if fresh and (not injury or timestamp(fresh["reportAt"],"report") >= timestamp(injury["reportAt"],"report")):
-                injury = fresh
+            if fresh:
+                old_at = timestamp(injury["reportAt"], "report") if injury else None
+                fresh_at = timestamp(fresh["reportAt"], "report")
+                if old_at is None or fresh_at > old_at:
+                    injury = fresh
+                elif fresh_at == old_at and fresh["sha256"] != injury["sha256"]:
+                    emit("rolling_nba_report_conflict", game_id=game["game_id"], report_at=fresh["reportAt"])
         model = {**game_identity(game),"version":VERSION,"date":date,"baseline":baseline,"injury":injury}
         id = digest(model)
         if old and id == old["recordId"]:
             continue
         now_at_save = clock()
-        if now_at_save >= timestamp(game["tipoff"],"tipoff")-timedelta(minutes=3):
+        if (now_at_save >= timestamp(game["tipoff"],"tipoff")-timedelta(minutes=3)
+            or (injury and timestamp(injury["reportAt"], "report") > now_at_save)):
             continue
         record = {**model,"recordId":id,"lockedAt":now_at_save.isoformat(timespec="milliseconds")}
         inserted = store.save_rolling(record) if persist else False
