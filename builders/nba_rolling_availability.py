@@ -9,14 +9,18 @@ import unicodedata
 import numpy as np
 import pandas as pd
 import pdfplumber
+import requests
 
 from builders.nba_live import ET
 from builders.nba_model import InputError
 from builders.nba_rolling import COEFFICIENTS, TEAMS, team_id
-from builders.nba_rolling_inputs import archive, lineups, read_bytes
+from builders.nba_rolling_inputs import archive, lineups
 
-REPORTS = "https://www.nba.com/players/injury-report"
-PDF = r"https://ak-static\.cms\.nba\.com/referee/injury/Injury-Report_(\d{4}-\d{2}-\d{2})_(\d{2}_\d{2})(AM|PM)\.pdf"
+PDF_BASE = "https://ak-static.cms.nba.com/referee/injury/"
+PDF_MAX_BYTES = 3_000_000
+REPORT_TITLE = re.compile(r"^Injury\s*Report:\s*(\d{2}/\d{2}/\d{2}\s+\d{1,2}:\d{2}\s+[AP]M)$", re.M)
+REPORT_PAGE = re.compile(r"^Page\s*(\d+)\s*of\s*(\d+)$", re.M)
+TABLE_HEAD = "gamedategametimematchupteamplayernamecurrentstatusreason"
 PLAY = {"Out":0., "Doubtful":.02, "Questionable":.68, "Probable":.95, "Available":.98}
 NBA_ABBREVS = dict(zip(TEAMS, "ATL BOS CLE NOP CHI DAL DEN GSW HOU LAC LAL MIA MIL MIN BKN NYK ORL IND PHI PHX POR SAC SAS OKC TOR UTA MEM WAS DET CHA".split()))
 
@@ -25,65 +29,99 @@ def name_key(text):
     return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", text).lower())
 
 
+TEAM_LABELS = {name_key(team): team for team in TEAMS} | {"laclippers": "Los Angeles Clippers"}
+
+
 def parse_report(data, stamp):
     """Read the report's position-based columns, including page continuations."""
     groups = defaultdict(dict)
     current_date = current_time = matchup = team = None
+    report_day = stamp.strftime("%m/%d/%Y")
     with pdfplumber.open(BytesIO(data)) as doc:
-        if not 0 < len(doc.pages) <= 30:
+        page_count = len(doc.pages)
+        if not 0 < page_count <= 30:
             raise InputError("Unrecognized NBA injury report length.")
-        header = doc.pages[0].extract_text() or ""
-        clock = re.search(r"Injury\s+Report:\s*(\d{2}/\d{2}/\d{2}\s+\d{1,2}:\d{2}\s+[AP]M)", header)
-        if not clock or datetime.strptime(clock[1], "%m/%d/%y %I:%M %p").replace(tzinfo=ET) != stamp:
-            raise InputError("NBA injury report timestamp does not match its URL.")
-        for page in doc.pages:
+        for index, page in enumerate(doc.pages, 1):
+            page_text = page.extract_text() or ""
+            clocks = REPORT_TITLE.findall(page_text)
+            if len(clocks) != 1 or datetime.strptime(clocks[0], "%m/%d/%y %I:%M %p").replace(tzinfo=ET) != stamp:
+                raise InputError("NBA injury report timestamp does not match its URL on every page.")
+            if REPORT_PAGE.findall(page_text) != [(str(index), str(page_count))]:
+                raise InputError("NBA injury report has missing or unordered pages.")
             rows = defaultdict(list)
             for word in page.extract_words():
-                if word["top"] > 105:
-                    rows[round(word["top"],1)].append(word)
+                rows[round(word["top"], 1)].append(word)
             for top in sorted(rows):
+                words = sorted(rows[top], key=lambda word: word["x0"])
+                line = " ".join(word["text"] for word in words)
+                if REPORT_TITLE.fullmatch(line) or REPORT_PAGE.fullmatch(line) or name_key(line) == TABLE_HEAD:
+                    continue
                 cells = ["" for _ in range(7)]
-                for word in sorted(rows[top], key=lambda w:w["x0"]):
+                for word in words:
                     col = int(np.searchsorted([.125,.224,.30,.485,.677,.777], word["x0"]/page.width, side="right"))
                     cells[col] += word["text"] + " "
                 day, tip, match, label, player, status, _ = map(str.strip, cells)
-                if re.fullmatch(r"\d\d/\d\d/\d{4}", day):
-                    current_date = day
-                if re.fullmatch(r"\d\d:\d\d\s*\(ET\)", tip):
-                    current_time = tip[:5]
-                match = match.replace(" ", "")
-                if re.fullmatch(r"[A-Z]{2,3}@[A-Z]{2,3}", match):
-                    matchup, team = match, None
-                found = next((name for name in TEAMS if name_key(label) == name_key(name)), None) if label else None
-                if found:
-                    team = found
-                if not (team and matchup and current_time and current_date == stamp.strftime("%m/%d/%Y")):
+                if not any((day, tip, match, label, player, status)):
                     continue
-                entry = groups[(matchup,current_time)].setdefault(team,{"complete":True,"players":{}})
-                if "notyetsubmitted" in name_key(label+player+status):
+                if day:
+                    datetime.strptime(day, "%m/%d/%Y")
+                    current_date = day
+                    current_time = matchup = team = None
+                if tip or match:
+                    match = match.replace(" ", "")
+                    if not re.fullmatch(r"(?:0[1-9]|1[0-2]):[0-5]\d\s*\(ET\)", tip) or not re.fullmatch(r"[A-Z]{2,3}@[A-Z]{2,3}", match):
+                        raise InputError("NBA injury report has an unrecognized game heading.")
+                    current_time, matchup, team = tip[:5], match, None
+                if label:
+                    team = TEAM_LABELS.get(name_key(label))
+                if current_date != report_day:
+                    continue
+                if not (team and matchup and current_time and NBA_ABBREVS[team] in matchup.split("@")):
+                    raise InputError("NBA injury report row cannot be assigned to its listed team and game.")
+                entry = groups[(matchup,current_time)].setdefault(team, {"complete": True, "players": {}})
+                if not player and not status:
+                    continue
+                if "notyetsubmitted" in name_key(player + status):
                     entry["complete"] = False
-                if player and status in PLAY and "," in player:
-                    last, first = player.split(",",1)
-                    key = name_key(first+last)
-                    previous = entry["players"].setdefault(key,status)
-                    if previous != status:
-                        entry["complete"] = False
+                    continue
+                last, _, first = player.partition(",")
+                if status not in PLAY or not name_key(first) or not name_key(last):
+                    entry["complete"] = False
+                    continue
+                previous = entry["players"].setdefault(name_key(first + last), status)
+                if previous != status:
+                    entry["complete"] = False
+    if not any(team["players"] for teams in groups.values() for team in teams.values()):
+        raise InputError("NBA injury report has no player rows for its Eastern date.")
     return groups
 
 
+def read_published_pdf(url):
+    with requests.get(url, timeout=(4, 8), stream=True, allow_redirects=False) as response:
+        response.raise_for_status()
+        if (response.status_code != 200 or response.url != url
+            or response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/pdf"):
+            raise InputError("NBA injury report source did not return a direct PDF.")
+        buffer = BytesIO()
+        for chunk in response.iter_content(65_536):
+            buffer.write(chunk)
+            if buffer.tell() > PDF_MAX_BYTES:
+                raise InputError("NBA injury report exceeds the PDF size limit.")
+    data = buffer.getvalue()
+    if not data.startswith(b"%PDF-"):
+        raise InputError("NBA injury report has no PDF header.")
+    return data
+
+
 def official_report(now):
-    html = read_bytes(REPORTS, 6_000_000).decode().replace(r"\/", "/")
-    options = {}
-    for m in re.finditer(PDF,html):
-        if m[1] == now.astimezone(ET).date().isoformat():
-            dt = datetime.strptime(" ".join(m.groups()), "%Y-%m-%d %I_%M %p").replace(tzinfo=ET)
-            if dt <= now and now-dt <= timedelta(minutes=90):
-                options[dt]=m[0]
-    if not options:
-        return None
-    stamp = max(options)
-    data = read_bytes(options[stamp], 3_000_000)
-    return {"at":stamp, "url":options[stamp], "sha256":sha256(data).hexdigest(), "games":parse_report(data,stamp)}
+    """Verify the latest elapsed Eastern slot in the NBA's public PDF series."""
+    local = now.astimezone(ET)
+    stamp = local.replace(minute=local.minute // 15 * 15, second=0, microsecond=0)
+    # The NBA's public injury report links use quarter-hour Eastern filenames.
+    # Make one request for that slot. A missing or rejected file supplies no new evidence.
+    url = f"{PDF_BASE}Injury-Report_{stamp:%Y-%m-%d_%I_%M%p}.pdf"
+    data = read_published_pdf(url)
+    return {"at": stamp, "url": url, "sha256": sha256(data).hexdigest(), "games": parse_report(data, stamp)}
 
 
 def month_impacts(games, season, first):
@@ -205,10 +243,13 @@ def rotation(history, listed, names, impacts):
 
 def game_report(game, report):
     tip = datetime.fromisoformat(game["tipoff"]).astimezone(ET)
+    stamp = report["at"]
+    if stamp.date() != tip.date() or stamp >= tip or game["season_year"] != tip.year + (tip.month >= 7):
+        return None
     away,home = (game[side]["name"].replace("LA Clippers","Los Angeles Clippers") for side in ("away","home"))
     key = f"{NBA_ABBREVS[away]}@{NBA_ABBREVS[home]}",tip.strftime("%I:%M")
-    teams = report["games"].get(key,{})
-    if all(teams.get(team,{}).get("complete") and teams[team]["players"] for team in (away,home)):
+    teams = report["games"].get(key, {})
+    if set(teams) == {away, home} and all(teams[team]["complete"] and teams[team]["players"] for team in (away,home)):
         return teams
     return None
 
