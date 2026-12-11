@@ -45,7 +45,7 @@ def update_rolling(games, now, clock, persist, emit):
     near = [g for g in upcoming if timestamp(g["tipoff"],"tipoff")-now <= timedelta(minutes=110)]
     if near:
         try:
-            report = official_report(clock())
+            report = official_report(clock(), games)
             listed_games = {g["game_id"]: game_report(g, report) for g in upcoming}
             emit("rolling_nba_report_verified", report_at=report["at"].isoformat(), url=report["url"],
                  sha256=report["sha256"], matching_games=[game_id for game_id, teams in listed_games.items() if teams])
