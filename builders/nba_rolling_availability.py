@@ -12,7 +12,7 @@ import pdfplumber
 import requests
 
 from builders.nba_live import ET
-from builders.nba_model import InputError
+from builders.nba_model import InputError, timestamp
 from builders.nba_rolling import COEFFICIENTS, TEAMS, team_id
 from builders.nba_rolling_inputs import archive, lineups
 
@@ -20,6 +20,7 @@ PDF_BASE = "https://ak-static.cms.nba.com/referee/injury/"
 PDF_MAX_BYTES = 3_000_000
 REPORT_TITLE = re.compile(r"^Injury\s*Report:\s*(\d{2}/\d{2}/\d{2}\s+\d{1,2}:\d{2}\s+[AP]M)$", re.M)
 REPORT_PAGE = re.compile(r"^Page\s*(\d+)\s*of\s*(\d+)$", re.M)
+REPORT_GAME_TIME = re.compile(r"(?:0[1-9]|1[0-2]):[0-5]\d\s*\(ET\)")
 TABLE_HEAD = "gamedategametimematchupteamplayernamecurrentstatusreason"
 PLAY = {"Out":0., "Doubtful":.02, "Questionable":.68, "Probable":.95, "Available":.98}
 NBA_ABBREVS = dict(zip(TEAMS, "ATL BOS CLE NOP CHI DAL DEN GSW HOU LAC LAL MIA MIL MIN BKN NYK ORL IND PHI PHX POR SAC SAS OKC TOR UTA MEM WAS DET CHA".split()))
@@ -32,10 +33,31 @@ def name_key(text):
 TEAM_LABELS = {name_key(team): team for team in TEAMS} | {"laclippers": "Los Angeles Clippers"}
 
 
-def parse_report(data, stamp):
+def report_matchup(game):
+    away, home = (TEAM_LABELS.get(name_key(game[side]["name"])) for side in ("away", "home"))
+    if not away or not home or away == home:
+        raise InputError("NBA injury report schedule must identify distinct NBA teams.")
+    return f"{NBA_ABBREVS[away]}@{NBA_ABBREVS[home]}", away, home
+
+
+def slate_report_games(games, day):
+    """Index the verified slate by ordered NBA pair, keeping the full Eastern tip."""
+    bindings = {}
+    for game in games:
+        tip = timestamp(game["tipoff"], "scheduled tipoff").astimezone(ET)
+        if tip.date() != day:
+            continue
+        pair, _, _ = report_matchup(game)
+        if pair in bindings or game["time_valid"] is not True or game["season_year"] != day.year + (day.month >= 7):
+            raise InputError("NBA injury report schedule has an ambiguous or unverified matchup.")
+        bindings[pair] = (game["game_id"], tip)
+    return bindings
+
+
+def parse_report(data, stamp, slate=None):
     """Read the report's position-based columns, including page continuations."""
     groups = defaultdict(dict)
-    current_date = current_time = matchup = team = None
+    current_date = current_time = group_tip = matchup = team = None
     report_day = stamp.strftime("%m/%d/%Y")
     with pdfplumber.open(BytesIO(data)) as doc:
         page_count = len(doc.pages)
@@ -66,16 +88,28 @@ def parse_report(data, stamp):
                 if day:
                     datetime.strptime(day, "%m/%d/%Y")
                     current_date = day
-                    current_time = matchup = team = None
-                if tip or match:
-                    match = match.replace(" ", "")
-                    if not re.fullmatch(r"(?:0[1-9]|1[0-2]):[0-5]\d\s*\(ET\)", tip) or not re.fullmatch(r"[A-Z]{2,3}@[A-Z]{2,3}", match):
-                        raise InputError("NBA injury report has an unrecognized game heading.")
-                    current_time, matchup, team = tip[:5], match, None
-                if label:
-                    team = TEAM_LABELS.get(name_key(label))
+                    current_time = group_tip = matchup = team = None
+                if current_date is None:
+                    raise InputError("NBA injury report has no date for a game row.")
                 if current_date != report_day:
                     continue
+                if tip or match:
+                    match = match.replace(" ", "")
+                    if not re.fullmatch(r"[A-Z]{2,3}@[A-Z]{2,3}", match) or (tip and not REPORT_GAME_TIME.fullmatch(tip)):
+                        raise InputError("NBA injury report has an unrecognized game heading.")
+                    scheduled = slate.get(match) if slate is not None else None
+                    scheduled_tip = scheduled[1] if scheduled else None
+                    if slate is not None and scheduled_tip is None:
+                        raise InputError("NBA injury report matchup does not match the scheduled slate.")
+                    if tip:
+                        current_time, group_tip = tip[:5], scheduled_tip
+                        if scheduled_tip and scheduled_tip.strftime("%I:%M") != current_time:
+                            raise InputError("NBA injury report time disagrees with the scheduled tip.")
+                    elif group_tip is None or scheduled_tip != group_tip:
+                        raise InputError("NBA injury report grouped time does not match the scheduled tip.")
+                    matchup, team = match, None
+                if label:
+                    team = TEAM_LABELS.get(name_key(label))
                 if not (team and matchup and current_time and NBA_ABBREVS[team] in matchup.split("@")):
                     raise InputError("NBA injury report row cannot be assigned to its listed team and game.")
                 entry = groups[(matchup,current_time)].setdefault(team, {"complete": True, "players": {}})
@@ -113,7 +147,7 @@ def read_published_pdf(url):
     return data
 
 
-def official_report(now):
+def official_report(now, games=None):
     """Verify the latest elapsed Eastern slot in the NBA's public PDF series."""
     local = now.astimezone(ET)
     stamp = local.replace(minute=local.minute // 15 * 15, second=0, microsecond=0)
@@ -121,7 +155,9 @@ def official_report(now):
     # Make one request for that slot. A missing or rejected file supplies no new evidence.
     url = f"{PDF_BASE}Injury-Report_{stamp:%Y-%m-%d_%I_%M%p}.pdf"
     data = read_published_pdf(url)
-    return {"at": stamp, "url": url, "sha256": sha256(data).hexdigest(), "games": parse_report(data, stamp)}
+    slate = slate_report_games(games, stamp.date()) if games is not None else None
+    return {"at": stamp, "url": url, "sha256": sha256(data).hexdigest(), "games": parse_report(data, stamp, slate),
+            "slate": slate}
 
 
 def month_impacts(games, season, first):
@@ -242,12 +278,15 @@ def rotation(history, listed, names, impacts):
 
 
 def game_report(game, report):
-    tip = datetime.fromisoformat(game["tipoff"]).astimezone(ET)
+    tip = timestamp(game["tipoff"], "scheduled tipoff").astimezone(ET)
     stamp = report["at"]
     if stamp.date() != tip.date() or stamp >= tip or game["season_year"] != tip.year + (tip.month >= 7):
         return None
-    away,home = (game[side]["name"].replace("LA Clippers","Los Angeles Clippers") for side in ("away","home"))
-    key = f"{NBA_ABBREVS[away]}@{NBA_ABBREVS[home]}",tip.strftime("%I:%M")
+    pair, away, home = report_matchup(game)
+    slate = report.get("slate")
+    if slate is not None and slate.get(pair) != (game["game_id"], tip):
+        return None
+    key = pair, tip.strftime("%I:%M")
     teams = report["games"].get(key, {})
     if set(teams) == {away, home} and all(teams[team]["complete"] and teams[team]["players"] for team in (away,home)):
         return teams

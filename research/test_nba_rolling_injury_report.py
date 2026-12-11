@@ -65,11 +65,11 @@ def http_response(url, status=200, content_type="application/pdf", body=PDF_BYTE
     return response
 
 
-def read_fixture(content=None, clock=NOW):
+def read_fixture(content=None, clock=NOW, games=None):
     with pdf_pages(content if content is not None else pages()), patch.object(
         availability, "read_published_pdf", return_value=PDF_BYTES
     ):
-        return availability.official_report(clock)
+        return availability.official_report(clock, games)
 
 
 class OfficialReportTests(unittest.TestCase):
@@ -141,6 +141,77 @@ class OfficialReportTests(unittest.TestCase):
             self.assertIsNone(availability.game_report(GAME, read_fixture(pages(player_status=status))))
 
 
+DETROIT, PHILADELPHIA = "Detroit Pistons", "Philadelphia 76ers"
+GROUPED_GAME = {**GAME, "game_id": "401938680",
+                "away": {"name": DETROIT, "espn_team_id": "8"},
+                "home": {"name": PHILADELPHIA, "espn_team_id": "20"}}
+GROUP_START = ("", "", "DET@PHI", DETROIT, "Pivot, Alex", "Out", "Fixture")
+GROUP_HOME = ("", "", "", PHILADELPHIA, "Wing, Sky", "Questionable", "Fixture")
+
+
+def grouped_pages(start=GROUP_START, home=GROUP_HOME, trailing=()):
+    return [pages()[0], page(2, 2, [(89.6, start),
+                                  (118.7, ("", "", "", "", "Guard, Rowan", "Available", "Fixture")),
+                                  (150.0, home), *trailing])]
+
+
+class GroupedReportTests(unittest.TestCase):
+    def test_grouped_matchup_on_new_page_uses_own_teams_and_players(self):
+        report = read_fixture(grouped_pages(), games=[GAME, GROUPED_GAME])
+        self.assertEqual(set(report["games"]), {("SAS@MEM", "09:30"), ("DET@PHI", "09:30")})
+        self.assertEqual(availability.game_report(GAME, report)[HOME]["players"], {"jordanguard": "Available"})
+        listed = availability.game_report(GROUPED_GAME, report)
+        self.assertEqual(listed[DETROIT]["players"], {"alexpivot": "Out", "rowanguard": "Available"})
+        self.assertEqual(listed[PHILADELPHIA]["players"], {"skywing": "Questionable"})
+        self.assertIsNone(availability.game_report({**GROUPED_GAME, "game_id": "1"}, report))
+
+    def test_grouped_matchup_requires_same_exact_scheduled_instant(self):
+        with self.assertRaisesRegex(InputError, "grouped time"):
+            read_fixture(grouped_pages())
+        for tip in ("2026-12-09T02:35:00+00:00", "2026-12-08T14:30:00+00:00"):
+            with self.subTest(tip=tip), self.assertRaisesRegex(InputError, "grouped time"):
+                read_fixture(grouped_pages(), games=[GAME, {**GROUPED_GAME, "tipoff": tip}])
+        with self.assertRaisesRegex(InputError, "time disagrees"):
+            read_fixture(grouped_pages(), games=[{**GAME, "tipoff": "2026-12-09T02:35:00+00:00"}, GROUPED_GAME])
+
+    def test_missing_reversed_or_ambiguous_scheduled_pair_is_rejected(self):
+        reversed_game = {**GROUPED_GAME, "away": GROUPED_GAME["home"], "home": GROUPED_GAME["away"]}
+        for slate in ([GAME], [GAME, reversed_game], [GAME, {**GROUPED_GAME, "tipoff": "2026-12-10T02:30:00+00:00"}]):
+            with self.subTest(slate=slate), self.assertRaisesRegex(InputError, "scheduled slate"):
+                read_fixture(grouped_pages(), games=slate)
+        for extra_game in ({**GROUPED_GAME, "game_id": "1"}, {**GROUPED_GAME, "time_valid": False}):
+            slate = [GAME, GROUPED_GAME, extra_game] if extra_game["time_valid"] else [GAME, extra_game]
+            with self.assertRaisesRegex(InputError, "ambiguous or unverified"):
+                read_fixture(grouped_pages(), games=slate)
+
+    def test_explicit_date_change_isolated_from_group_and_untimed_new_date_rejected(self):
+        unrelated = [(180.0, ("12/09/2026", "08:00(ET)", "SAS@MEM", AWAY, "Later, Casey", "Out", "Fixture")),
+                     (210.0, ("", "", "", "", "Late, Robin", "Out", "Fixture"))]
+        report = read_fixture(grouped_pages(trailing=unrelated), games=[GAME, GROUPED_GAME])
+        self.assertEqual(len(report["games"]), 2)
+        self.assertEqual(availability.game_report(GAME, report)[AWAY]["players"], {"averylead": "Out"})
+        new_date = (270.0, ("12/08/2026", *GROUP_START[1:]))
+        with self.assertRaisesRegex(InputError, "grouped time"):
+            read_fixture(grouped_pages(trailing=[*unrelated, new_date]), games=[GAME, GROUPED_GAME])
+
+    def test_new_matchup_cannot_inherit_team_or_player_status(self):
+        for team in ("", HOME):
+            heading = (*GROUP_START[:3], team, *GROUP_START[4:])
+            with self.subTest(team=team), self.assertRaisesRegex(InputError, "listed team and game"):
+                read_fixture(grouped_pages(start=heading), games=[GAME, GROUPED_GAME])
+        no_status = (*GROUP_START[:5], "", "")
+        report = read_fixture(grouped_pages(start=no_status), games=[GAME, GROUPED_GAME])
+        self.assertIsNone(availability.game_report(GROUPED_GAME, report))
+        self.assertIsNotNone(availability.game_report(GAME, report))
+
+    def test_not_yet_submitted_team_has_no_eligible_adjustment(self):
+        unsubmitted = ("", "", "", PHILADELPHIA, "NOT YET SUBMITTED", "", "")
+        report = read_fixture(grouped_pages(home=unsubmitted), games=[GAME, GROUPED_GAME])
+        self.assertFalse(report["games"]["DET@PHI", "09:30"][PHILADELPHIA]["complete"])
+        self.assertIsNone(availability.game_report(GROUPED_GAME, report))
+        self.assertIsNotNone(availability.game_report(GAME, report))
+
+
 def rotation_fixture():
     minutes = {team_id(team): [{str(first + i): 24 for i in range(10)}] * 5
                for team, first in [(AWAY, 100), (HOME, 200)]}
@@ -157,6 +228,30 @@ def baseline_record():
 
 
 class RollingIngestionTests(unittest.TestCase):
+    def test_writer_binds_grouped_report_before_tip_using_the_schedule(self):
+        first = baseline_record()
+        next_game = {**first, **writer.game_identity(GROUPED_GAME), "recordId": "b" * 64}
+        impact, (minutes, names) = rotation_fixture()
+        for team, base in ((DETROIT, 300), (PHILADELPHIA, 400)):
+            minutes[team_id(team)] = [{str(base + i): 24 for i in range(10)}] * 5
+        names.update(alexpivot={"300"}, rowanguard={"301"}, skywing={"400"})
+        impact["players"]["300"] = [-12, 0]
+        events = Mock()
+        with pdf_pages(grouped_pages()), patch.object(availability, "read_published_pdf", return_value=PDF_BYTES), patch.object(
+            writer.store, "read_rolling", return_value=[first, next_game]
+        ), patch.object(writer.store, "read_rolling_impact", return_value=impact), patch.object(
+            writer, "as_of_rotation_inputs", return_value=(minutes, names)
+        ), patch.object(writer.store, "save_rolling", return_value=True) as save:
+            writer.update_rolling([GAME, GROUPED_GAME], NOW, lambda: NOW, True, events)
+            records = [call.args[0] for call in save.call_args_list]
+            self.assertEqual([r["gameId"] for r in records], [GAME["game_id"], GROUPED_GAME["game_id"]])
+            self.assertEqual(records[1]["injury"]["reportAt"], STAMP.isoformat())
+            self.assertGreater(records[1]["injury"]["weighted"]["total"], 1)
+            save.reset_mock()
+            tipoff = datetime.fromisoformat(GROUPED_GAME["tipoff"])
+            writer.update_rolling([GAME, GROUPED_GAME], tipoff, lambda: tipoff, True, events)
+            save.assert_not_called()
+
     def test_verified_report_appends_once_and_conflict_does_not_replace_evidence(self):
         old = baseline_record()
         before = deepcopy(old)
