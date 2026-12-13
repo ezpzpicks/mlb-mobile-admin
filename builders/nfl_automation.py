@@ -35,15 +35,19 @@ _WEEK_12_FLEX_DATE = "2026-11-29"
 
 
 def reconcile_flex(game, kickoff):
-    fixture = _WEEK_12_FLEX.get(game["Game ID"])
+    # https://media.nfl.com/news-and-releases/week-14-schedule-change--chiefs-bengals-to-1-p-m--et
+    if game["Game ID"] == "2026_14_KC_CIN":
+        fixture, week, day = ("KC", "CIN", "16:25", "13:00"), 14, "2026-12-13"
+    else:
+        fixture, week, day = _WEEK_12_FLEX.get(game["Game ID"]), 12, _WEEK_12_FLEX_DATE
     if fixture is None:
         return kickoff
     away, home, stale, official = fixture
     if (game["Away Team"], game["Home Team"], game["Season"], game["Week"], game["Date"]) != (
-            away, home, 2026, 12, _WEEK_12_FLEX_DATE):
+            away, home, 2026, week, day):
         raise SourceError("NFL flex kickoff identity disagrees with the verified fixture.")
     stale_at, official_at = (
-        datetime.fromisoformat(f"{_WEEK_12_FLEX_DATE}T{value}:00").replace(tzinfo=ET)
+        datetime.fromisoformat(f"{day}T{value}:00").replace(tzinfo=ET)
         for value in (stale, official)
     )
     if kickoff not in (stale_at, official_at):
