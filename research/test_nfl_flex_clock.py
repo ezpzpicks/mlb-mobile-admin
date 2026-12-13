@@ -45,3 +45,21 @@ def test_unverified_clock_and_identity_fail_closed():
     unrelated = normalize_game(row("NYJ", "MIA", stale))
     assert unrelated["Game Time"] == stale
     assert preview_matches_flex_clock(unrelated, [{}])
+
+
+def test_week_14_chiefs_bengals_uses_eastern_one_pm_for_fresh_inputs_only():
+    stale = "2026-12-13T21:25:00+00:00"
+    actual = "2026-12-13T13:00:00-05:00"
+    game = {**row("KC", "CIN", stale), "Game ID": "2026_14_KC_CIN", "Week": 14}
+    corrected = normalize_game(game)
+    assert corrected["Game Time"] == actual
+    assert normalize_game({**game, "Game Time": actual}) == corrected
+    assert game["Game Time"] == stale
+    assert not preview_matches_flex_clock(corrected, [game])
+    assert phase_for_game(corrected, datetime.fromisoformat("2026-12-13T11:30:00-05:00"), {}) == "pregame"
+    assert phase_for_game(corrected, datetime.fromisoformat(actual), {}) is None
+    for patch in ({"Week": 13}, {"Away Team": "CIN", "Home Team": "KC"},
+                  {"Game Time": "2026-12-13T21:05:00Z"}, {"Game Time": "2026-12-14T18:00:00Z"}):
+        with pytest.raises(SourceError, match="flex kickoff"):
+            normalize_game({**game, **patch})
+    assert normalize_game({**game, "Game ID": "unrelated"})["Game Time"] == stale
