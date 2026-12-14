@@ -17,7 +17,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-VERSION = "nfl-prop-matchup-research-v1"
+VERSION = "nfl-prop-matchup-research-v2"
+DECISION_FIELDS = (
+    "Game ID", "Game Time", "Market Line", "Pick", "Pick Odds", "Projection",
+    "Build Phase", "Build At", "Quote Observed At",
+)
+DECISION_NUMBERS = {"Market Line", "Pick Odds", "Projection"}
+DECISION_STAMPS = {"Game Time", "Build Phase", "Build At", "Quote Observed At"}
+UNAVAILABLE = "Verified matchup research inputs could not be loaded for this build."
 STORAGE_COLUMNS = ["Matchup Research", "Matchup Research Version", "Matchup Summary", "Matchup Verdict"]
 CACHE: dict[tuple[int, int], dict] = {}
 PBP_SOURCE = "https://github.com/nflverse/nflverse-data/releases/tag/pbp"
@@ -45,7 +52,7 @@ def num(value: Any) -> float | None:
     try:
         n = float(value)
         return n if math.isfinite(n) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -55,6 +62,42 @@ def text(value: Any) -> str:
 
 def name(value: Any) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", "", text(value).lower())).strip()
+
+
+def decision_identity(row: dict) -> dict:
+    """Represent the exact persisted market and forecast; blanks remain null."""
+    return {field: (num(row.get(field)) if field in DECISION_NUMBERS else (text(row.get(field)) or None))
+            for field in DECISION_FIELDS}
+
+
+def bind_saved_decision(row: dict, *, initial_save: bool = False) -> None:
+    """Fill save-owned stamps without reattaching research to a different prop."""
+    raw = row.get("Matchup Research")
+    if not raw:
+        return
+    try:
+        report = json.loads(raw)
+        if report.get("version") != VERSION:
+            return  # A v1 report has no proof and must not be upgraded.
+        frozen, current = report["decision"], decision_identity(row)
+        if set(frozen) != set(current) or any(
+            frozen[k] != current[k]
+            and not (initial_save and k in DECISION_STAMPS and frozen[k] is None)
+            for k in DECISION_FIELDS
+        ):
+            raise ValueError("Matchup research belongs to a different decision.")
+        report["decision"] = current
+        row["Matchup Research"] = json.dumps(report, separators=(",", ":"), allow_nan=False)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        # Keep the projection, price and grade even if optional research is
+        # malformed or belongs to a different quote.
+        for column in STORAGE_COLUMNS:
+            row[column] = ""
+
+
+def unavailable_context(season: int, week: int) -> dict:
+    return {"season": int(season), "throughWeek": max(0, int(week) - 1),
+            "missing": [UNAVAILABLE], "unavailable": True}
 
 
 def team_key(value: Any) -> str:
@@ -322,6 +365,8 @@ def analyse(row: dict, context: dict) -> dict:
     game_notes = []
     game = row.get("_matchup_game_context")
     game = game if isinstance(game, dict) else {}
+    if game.get("unavailable"):
+        missing.append("Saved personnel and game conditions could not be added to this report.")
     spread, total, margin = num(game.get("marketSpread")), num(game.get("marketTotal")), num(game.get("projectedMargin"))
     if spread is not None and total is not None:
         game_notes.append(f"Saved game market: {team} {spread:+.1f}; total {total:.1f}.")
@@ -457,7 +502,9 @@ def analyse(row: dict, context: dict) -> dict:
         risks.append("Current role/workload is uncertain.")
     if broad and broad["games"] < 3:
         risks.append("Defensive ranking is based on fewer than 3 games.")
-    if not direction or line is None or not pick or pick in ("Projection only", "Enter both odds", "Enter odds"):
+    if context.get("unavailable"):
+        verdict = "limited"
+    elif not direction or line is None or not pick or pick in ("Projection only", "Enter both odds", "Enter odds"):
         verdict = "unpriced"
     elif not signs or count < 3:
         verdict = "limited"
@@ -482,12 +529,29 @@ def attach_rows(builder: Any, rows: list[dict], season: int, week: int) -> list[
     try:
         context = load_context(builder, season, week)
     except Exception:
-        # Source failure remains visible, and must not be replaced by defaults
-        # that look like observed slot, scheme, or coverage percentages.
-        context = {"season": int(season), "throughWeek": max(0, int(week) - 1),
-                   "missing": ["Verified matchup research inputs could not be loaded for this build."]}
+        context = unavailable_context(season, week)
     for row in rows:
-        report = analyse(row, context)
-        row.update({"Matchup Research": json.dumps(report, separators=(",", ":"), allow_nan=False),
-                    "Matchup Research Version": VERSION, "Matchup Summary": report["summary"], "Matchup Verdict": report["verdict"]})
+        try:
+            report = analyse(row, context)
+            report["decision"] = decision_identity(row)
+            encoded = json.dumps(report, separators=(",", ":"), allow_nan=False)
+        except Exception:
+            # A bad report for one prop cannot stop publication of that prop
+            # or any other row. Do not fabricate a case against the line.
+            try:
+                report = {
+                    "version": VERSION, "season": int(season), "throughWeek": max(0, int(week) - 1),
+                    "player": text(row.get("Player")), "team": text(row.get("Team")),
+                    "opponent": text(row.get("Opponent")), "market": text(row.get("Market")),
+                    "verdict": "limited", "coverage": "partial",
+                    "summary": "Matchup research was unavailable for this saved prop.",
+                    "missing": [UNAVAILABLE], "decision": decision_identity(row),
+                }
+                encoded = json.dumps(report, separators=(",", ":"), allow_nan=False)
+            except Exception:
+                # Do not serialize an unbound report on a malformed core row.
+                row.update(dict.fromkeys(STORAGE_COLUMNS, ""))
+                continue
+        row.update({"Matchup Research": encoded, "Matchup Research Version": VERSION,
+                    "Matchup Summary": report["summary"], "Matchup Verdict": report["verdict"]})
     return rows

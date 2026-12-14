@@ -131,3 +131,28 @@ def test_game_context_preserves_build_personnel_weather_and_script(inputs):
     assert any("20 mph" in s for s in report["gameContext"])
     assert any("reduce late passing volume" in s for s in report["risks"])
     assert any("Wind could" in s for s in report["risks"])
+
+
+
+def test_one_broken_report_does_not_stop_other_rows(inputs, monkeypatch):
+    real_analyse = research.analyse
+    context = research.build_context(*inputs, 2026, 5)
+    monkeypatch.setattr(research, "load_context", lambda *_: context)
+
+    def broken_on_one(row, context):
+        if row["Player"] == "Broken":
+            raise ValueError("bad optional report context")
+        return real_analyse(row, context)
+
+    monkeypatch.setattr(research, "analyse", broken_on_one)
+    failed = row(Player="Broken", Grade="B Prop", **{"Game ID": "2026_05_ABC_XYZ"})
+    good = row(**{"Game ID": "2026_05_ABC_XYZ"})
+    research.attach_rows(SimpleNamespace(), [failed, good], 2026, 5)
+    fail_report = json.loads(failed["Matchup Research"])
+    good_report = json.loads(good["Matchup Research"])
+    assert failed["Projection"] == 75 and failed["Grade"] == "B Prop" and failed["Pick"] == "Over 55.5"
+    assert fail_report["verdict"] == "limited" and "unavailable" in fail_report["summary"]
+    assert fail_report["decision"] == research.decision_identity(failed)
+    assert good_report["matchups"]
+    assert good_report["decision"] == research.decision_identity(good)
+    assert good_report["decision"]["Quote Observed At"] is None

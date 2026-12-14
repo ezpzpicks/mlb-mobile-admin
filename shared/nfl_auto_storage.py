@@ -184,6 +184,15 @@ def save_run(db, builder, result, game, phase, now):
         owned = f"(COALESCE(json_extract(payload_json,'$.\"Build Policy\"'),'')={q(POLICY)} OR instr(COALESCE(json_extract(payload_json,'$.\"Model Version\"'),''),{q('|' + POLICY)})>0)"
         guard += f" AND NOT EXISTS(SELECT 1 FROM dataset_rows WHERE sport='NFL' AND dataset='daily_slate' AND (game_key={q(gid)} OR ({pair})) AND {model_present} AND NOT {owned})"
         guard += f" AND NOT EXISTS(SELECT 1 FROM dataset_rows WHERE sport='NFL' AND dataset='builder_completed' AND date_key={q(day)} AND lower(json_extract(payload_json,'$.\"Away Team\"'))=lower({q(game['Away Team'])}) AND lower(json_extract(payload_json,'$.\"Home Team\"'))=lower({q(game['Home Team'])}))"
+    if phase != "late":
+        from builders.nfl_prop_matchup_research import bind_saved_decision
+        # Bind and archive the exact same snapshot that public and tracker rows
+        # receive. Never increase the validity of an archived explanation later.
+        for row in [*result["props"], *result.get("prop_tracker", [])]:
+            row.update({"Build Policy": POLICY, "Build Phase": "early" if early else phase,
+                        "Build At": now.isoformat(), "Game Time": game["Game Time"],
+                        "Quote Observed At": provenance.get("props", {}).get("observed_at", "")})
+            bind_saved_decision(row, initial_save=True)
     raw_payload = json.dumps(clean(result), separators=(",", ":"), allow_nan=False)
     payload = (json.dumps({"codec": "zlib-base64", "data": base64.b64encode(zlib.compress(raw_payload.encode(), 6)).decode()}, separators=(",", ":"))
                if len(raw_payload) > 2048 else raw_payload)
@@ -213,8 +222,6 @@ def save_run(db, builder, result, game, phase, now):
         for dataset, rows, columns in specs:
             for row in rows:
                 row.update({"Build Policy": POLICY, "Build Phase": "early" if early else phase, "Build At": now.isoformat(), "Game Time": game["Game Time"]})
-                if dataset in {"prop_previews", builder.PROP_SLATE_TAB}:
-                    row["Quote Observed At"] = provenance.get("props", {}).get("observed_at", "")
                 if dataset == "game_previews":
                     row["Quote Observed At"] = provenance.get("game_market_observed_at", "")
             extra = ["Build Policy", "Build Phase", "Build At", "Game Time", "Quote Observed At"]
@@ -235,6 +242,8 @@ def publish_saved_early_props(db, builder, games, previous, now):
     Original model/quote times survive this one-time catch-up. Completed,
     manually saved and pregame-locked games are never changed.
     """
+    from builders.nfl_prop_matchup_research import bind_saved_decision
+
     q = db.turso._sql_text
     wanted = [g for g in games if (str(g["Game ID"]), "early") in previous
               and (str(g["Game ID"]), "pregame") not in previous]
@@ -258,9 +267,11 @@ def publish_saved_early_props(db, builder, games, previous, now):
         for raw in archived["props"]:
             if str(raw.get("Game ID")) != gid or str(raw.get("Date")) != str(game["Date"]):
                 raise ValueError("Archived NFL prop identity does not match its scheduled game.")
-            rows.append({**raw, "Build Policy": POLICY, "Build Phase": "early", "Build At": stamp,
-                         "Game Time": game["Game Time"],
-                         "Quote Observed At": archived.get("provenance", {}).get("props", {}).get("observed_at", "")})
+            row = {**raw, "Build Policy": POLICY, "Build Phase": "early", "Build At": stamp,
+                   "Game Time": game["Game Time"],
+                   "Quote Observed At": archived.get("provenance", {}).get("props", {}).get("observed_at", "")}
+            bind_saved_decision(row)
+            rows.append(row)
         guard = (f"datetime('now')<datetime({q(game['Game Time'])}) AND datetime({q(now.isoformat())})<datetime({q(game['Game Time'])})"
                  f" AND NOT EXISTS(SELECT 1 FROM nfl_auto_runs WHERE game_id={q(gid)} AND phase='pregame' AND policy={q(POLICY)})"
                  f" AND NOT EXISTS(SELECT 1 FROM dataset_rows WHERE sport='NFL' AND game_key={q(gid)}"
