@@ -3,6 +3,7 @@ from collections import defaultdict
 import json
 from functools import lru_cache
 from time import monotonic
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -182,16 +183,37 @@ def resolve_builder_schedule(stored, official, day, now, get_team=fetch_team_sch
                 issues.append({"category":"ambiguous_event_ids", "id":row["Game ID"], "official_utc":row["Game Time"]})
         schedule = [r for r in schedule if str(r["Game ID"]) not in ambiguous]
     deadline = monotonic() + 35
+    retry_available = True
+
+    def read(kind, fetch, args):
+        nonlocal retry_available
+        for attempt in (1, 2):
+            if monotonic() >= deadline:
+                raise ValueError(f"{kind}_time_budget")
+            try:
+                return fetch(*args)
+            except (HTTPError, URLError, TimeoutError) as exc:
+                if isinstance(exc, HTTPError):
+                    reason = f"HTTP {exc.code}"
+                    transient = exc.code in (502, 503, 504) and not (exc.headers or {}).get("Retry-After")
+                    exc.close()
+                else:
+                    cause = getattr(exc, "reason", exc)
+                    reason = type(cause).__name__
+                    transient = isinstance(cause, TimeoutError)
+                if transient and retry_available and deadline - monotonic() > 5:
+                    retry_available = False
+                    continue
+                raise ValueError(
+                    f"{kind} id={args[0]} season={args[1]} type={args[2]} {reason} attempt={attempt}"
+                ) from exc
+
     def read_team(*args):
-        if monotonic() >= deadline:
-            raise ValueError("team_schedule_time_budget")
-        return get_team(*args)
+        return read("team_schedule", get_team, args)
 
     @lru_cache(maxsize=32)
     def read_group(*args):
-        if monotonic() >= deadline:
-            raise ValueError("group_time_budget")
-        return get_group(*args)
+        return read("group", get_group, args)
 
     for issue in issues:
         if issue["category"] != "missing_cached_event_id":
