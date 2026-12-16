@@ -31,6 +31,7 @@ from builders.ncaam_rosters import parse_roster, roster_url, valid_roster
 from builders.ncaam_game_counts import POLICY as GAME_COUNT_POLICY, parse_game_counts
 from builders.ncaam_home_court import POLICY as COURT_POLICY, LOOKBACK_SEASONS, bundled_history, fit_home_courts, home_court_for
 from shared import ncaam_auto_storage as store
+from shared.ncaam_scoreboard_lines import DATASET as SCOREBOARD_DATASET, SOURCE as SCOREBOARD_SOURCE, scoreboard_market
 from shared.espn_ncaam_lines import parse_espn_ncaam_lines, response_observed_at
 from shared.ncaam_division_one import division_one_matchup, division_one_aliases
 from builders.ncaam_matchup_grades import market_reference, policy_digest, population_benchmark
@@ -326,8 +327,18 @@ def run(args):
     except ValueError as exc:
         espn = {}
         emit("espn_unavailable", error=str(exc))
+    bound = {game['game_id']: bind_market(game, markets) for game, _, _ in pending}
+    scoreboard = {}
+    if not all(bound.values()):
+        try:
+            quotes = store.rows(db, SCOREBOARD_DATASET, day)
+            quote_clock = datetime.now(timezone.utc)
+            scoreboard = {game['game_id']: scoreboard_market(game, quotes, quote_clock)
+                          for game, _, _ in pending if not bound[game['game_id']]}
+        except Exception as exc:
+            emit("scoreboard_lines_unavailable", error=str(exc))
     fallback = []
-    if any(bind_market(game, markets) is None and game["game_id"] not in espn for game, _, _ in pending):
+    if any(not bound[gid] and not scoreboard.get(gid) and gid not in espn for gid in bound):
         try:
             from shared.college_market_lines import fetch_covers_markets
             fallback, rejected = fetch_covers_markets("NCAAM", now)
@@ -340,7 +351,8 @@ def run(args):
     if len(seasons) != 1:
         raise ValueError("Ambiguous NCAAM ratings season.")
     season = seasons.pop()
-    game_markets = {game['game_id']: bind_market(game, markets) or espn.get(game['game_id']) or bind_market(game, fallback) for game, _, _ in pending}
+    game_markets = {gid: bound[gid] or scoreboard.get(gid) or espn.get(gid) or bind_market(game, fallback)
+                    for game, _, _ in pending for gid in [game['game_id']]}
     modeled_slate = [game for game, _, _ in pending if game_markets[game['game_id']]]
     if not modeled_slate:
         for game, _, _ in pending: emit('waiting_for_market', game_id=game['game_id'], game=f"{game['away']} @ {game['home']}")
@@ -431,27 +443,34 @@ def run(args):
                             availability_as_of=lineup['observedAt'] if lineup else '', availability_source=lineup['sourceUrl'] if lineup else '')
             forecast.update(recordId=record_id, gameId=game["game_id"], modelVersion=model_version,
                             lockedAt=current.isoformat(), tipoff=game["tipoff"], phase=phase, inputDigest=digest)
-            try:
-                matchup_grade = capture_grade(forecast, [matchup_benchmark], matchup_references, policy=matchup_policy)
-            except Exception as exc:
-                matchup_grade = unavailable_grade(forecast, exc, matchup_policy)
-                emit('matchup_grade_unavailable', game_id=game['game_id'], error=str(exc))
-            forecast['matchup_total'] = matchup_grade
-            try:
-                spread_grade = capture_spread_grade(forecast, [matchup_benchmark], policy=spread_policy)
-            except Exception as exc:
-                spread_grade = unavailable_spread_grade(forecast, exc, spread_policy)
-                emit('spread_grade_unavailable', game_id=game['game_id'], error=str(exc))
-            forecast['matchup_spread'] = spread_grade
+            line_only = market['source'] == SCOREBOARD_SOURCE
+            if line_only:
+                # A scoreboard quote is not split evidence; save only the independent forecast.
+                matchup_grade = spread_grade = {'grade':'Research','side':None,'policy_version':None}
+            else:
+                try:
+                    matchup_grade = capture_grade(forecast, [matchup_benchmark], matchup_references, policy=matchup_policy)
+                except Exception as exc:
+                    matchup_grade = unavailable_grade(forecast, exc, matchup_policy)
+                    emit('matchup_grade_unavailable', game_id=game['game_id'], error=str(exc))
+                forecast['matchup_total'] = matchup_grade
+                try:
+                    spread_grade = capture_spread_grade(forecast, [matchup_benchmark], policy=spread_policy)
+                except Exception as exc:
+                    spread_grade = unavailable_spread_grade(forecast, exc, spread_policy)
+                    emit('spread_grade_unavailable', game_id=game['game_id'], error=str(exc))
+                forecast['matchup_spread'] = spread_grade
             if args.commit:
                 if datetime.now(timezone.utc) >= timestamp(game['tipoff']):
                     emit('tipoff_reached_before_save', game_id=game['game_id'])
                     continue
                 row = {"Date": day, "Game Key": f"{day}|ncaam|{game['game_id']}", "Game": f"{game['away']} @ {game['home']}",
                        "Market": "Forecast", "Selection": record_id, "Updated At": current.isoformat(), "Details JSON": json.dumps(forecast)}
-                store.upsert_many(db, [(store.FORECASTS,row,True),
-                                      (store.MATCHUP_GRADES,grade_storage_row(forecast,matchup_grade,day),True),
-                                      (store.SPREAD_GRADES,spread_storage_row(forecast,spread_grade,day),True)])
+                entries = [(store.FORECASTS,row,True)]
+                if not line_only:
+                    entries.extend([(store.MATCHUP_GRADES,grade_storage_row(forecast,matchup_grade,day),True),
+                                    (store.SPREAD_GRADES,spread_storage_row(forecast,spread_grade,day),True)])
+                store.upsert_many(db, entries)
             emit("built", game_id=game["game_id"], phase=phase, saved=args.commit, model_version=model_version,
                  projected_away=forecast["away_score"], projected_home=forecast["home_score"],
                  line_source=market["source"], neutral_site=game["neutral_site"], grade_policy=forecast["grade_policy"],
