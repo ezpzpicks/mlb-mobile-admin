@@ -35,8 +35,11 @@ def settled_base_context(db, team_ids, *, first_day, day, season, as_of, referen
     q = db._sql_text
     teams = ','.join(q(team) for team in sorted(team_ids))
     dates = f"date_key >= {q(first_day)} AND date_key < {q(day)}"
+    # Materialize the small requested-final set first and parse only related
+    # documents. Joining date-ranged raw rows otherwise allows repeated range
+    # scans and repeated JSON parsing as recent market snapshots accumulate.
     sql = f"""
-      WITH finals AS (
+      WITH final_candidates AS MATERIALIZED (
         SELECT game_key, date_key, payload_json AS g,
           json_extract(payload_json,'$."Away Team ID"') AS away_id,
           json_extract(payload_json,'$."Home Team ID"') AS home_id,
@@ -47,28 +50,32 @@ def settled_base_context(db, team_ids, *, first_day, day, season, as_of, referen
           AND json_extract(payload_json,'$.Completed')='TRUE'
           AND json_extract(payload_json,'$.Source')='ESPN NCAAM schedule; ScoresAndOdds market lines'
           AND json_extract(payload_json,'$.Season')={q(season)}
-      ), frozen AS (
+      ), finals AS MATERIALIZED (
+        SELECT * FROM final_candidates
+        WHERE (away_id IN ({teams}) OR home_id IN ({teams}))
+          AND tip < observed AND observed <= julianday({q(as_of)})
+      ), frozen_docs AS MATERIALIZED (
+        SELECT game_key, json_extract(payload_json,'$."Details JSON"') AS doc
+        FROM dataset_rows WHERE sport='NCAAM' AND dataset='ncaam_market_projection_updates' AND {dates}
+          AND game_key IN (SELECT game_key FROM finals)
+      ), frozen AS MATERIALIZED (
         SELECT game_key, min(julianday(json_extract(doc,'$.market_tracking.decision_as_of'))) AS cutoff
-        FROM (
-          SELECT game_key,json_extract(payload_json,'$."Details JSON"') AS doc
-          FROM dataset_rows WHERE sport='NCAAM' AND dataset='ncaam_market_projection_updates' AND {dates}
-        )
+        FROM frozen_docs
         WHERE json_extract(doc,'$.market_tracking.final_pregame')=1
         GROUP BY game_key
+      ), forecast_docs AS MATERIALIZED (
+        SELECT game_key, row_index, json_extract(payload_json,'$."Details JSON"') AS doc
+        FROM dataset_rows WHERE sport='NCAAM' AND dataset={q(FORECASTS)} AND {dates}
+          AND game_key IN (SELECT game_key FROM finals)
       ), ranked AS (
         SELECT g, away_id, home_id, games.date_key AS day,
           coalesce(json_extract(doc,'$.matchup_projection.base_revision.reference'),
             json_extract(doc,'$.matchup_projection')) AS ref,
           row_number() OVER (PARTITION BY games.game_key
             ORDER BY julianday(json_extract(doc,'$.lockedAt')) DESC, forecasts.row_index DESC) AS position
-        FROM finals games JOIN (
-          SELECT game_key, row_index, json_extract(payload_json,'$."Details JSON"') AS doc
-          FROM dataset_rows WHERE sport='NCAAM' AND dataset={q(FORECASTS)} AND {dates}
-        ) forecasts ON forecasts.game_key=games.game_key
+        FROM finals games JOIN forecast_docs forecasts ON forecasts.game_key=games.game_key
         LEFT JOIN frozen ON frozen.game_key=games.game_key
-        WHERE (away_id IN ({teams}) OR home_id IN ({teams}))
-          AND tip < observed AND observed <= julianday({q(as_of)})
-          AND julianday(json_extract(doc,'$.tipoff'))=tip
+        WHERE julianday(json_extract(doc,'$.tipoff'))=tip
           AND julianday(json_extract(doc,'$.lockedAt'))<tip
           AND julianday(json_extract(doc,'$.lockedAt'))<=coalesce(frozen.cutoff,tip)
           AND json_extract(doc,'$.gameId')=json_extract(g,'$."Game ID"')
