@@ -20,12 +20,15 @@ def test_the_response_history_uses_one_pregame_reference_per_available_final():
     with sqlite3.connect(":memory:") as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("CREATE TABLE dataset_rows(sport,dataset,row_index INTEGER,payload_json,date_key,game_key)")
+        conn.execute("CREATE INDEX dated_rows ON dataset_rows(sport,dataset,date_key)")
+        statements = []
 
         class Store:
             _sql_text = staticmethod(_sql_text)
 
             @staticmethod
             def _execute(sql):
+                statements.append(sql)
                 return conn.execute(sql)
 
             @staticmethod
@@ -61,6 +64,14 @@ def test_the_response_history_uses_one_pregame_reference_per_available_final():
         settled = settled_base_context(Store, {"66", "150"}, first_day="2026-12-07", day="2026-12-08",
             season=2027, as_of="2026-12-08T23:30:00Z", reference_version=MODEL_VERSION, revised_version=REVISED_MODEL)
         assert [(g["day"], g["actual_margin"], g["reference_margin"]) for g in settled] == [("2026-12-07", 10, 4)]
+        assert len(statements) == 1
+        game("234", "2026-12-08", "2026-12-08T23:15:00Z")
+        across = settled_base_context(Store, {"66", "150"}, first_day="2026-12-07", day="2026-12-09",
+            season=2027, as_of="2026-12-08T23:30:00Z", reference_version=MODEL_VERSION, revised_version=REVISED_MODEL)
+        assert len(statements) == 3
+        assert sorted((g["day"], g["reference_margin"]) for g in across) == [
+            ("2026-12-07", 4), ("2026-12-08", 4), ("2026-12-08", 4),
+        ]
         history = prior_team_moments({"66", "150"}, "2026-12-08", 2027, settled)
         assert history["66"][0] == response_seed()["teams"]["66"][0] + 1
         assert history["150"][0] == response_seed()["teams"]["150"][0] + 1
