@@ -1,6 +1,7 @@
 """Date-indexed NCAAM reads and atomic, idempotent forecast saves."""
 from __future__ import annotations
 
+from datetime import date, timedelta
 import json
 import math
 
@@ -30,11 +31,29 @@ def rows_for_keys(db, dataset, keys):
 
 def settled_base_context(db, team_ids, *, first_day, day, season, as_of, reference_version, revised_version):
     """Read one pregame base per prior Division I final for the requested teams."""
-    if first_day >= day or not team_ids:
-        return []
+    # Native schedule, forecast and snapshot keys share the form
+    # date|ncaam|event. Bound server work by one slate per read. Never
+    # substitute incomplete history after a read failure.
+    result = []
+    slate_day = date.fromisoformat(first_day)
+    end = date.fromisoformat(day)
+    while slate_day < end and team_ids:
+        key = slate_day.isoformat()
+        try:
+            result.extend(_settled_base_context_day(
+                db, team_ids, key=key, season=season, as_of=as_of,
+                reference_version=reference_version, revised_version=revised_version,
+            ))
+        except Exception as exc:
+            raise RuntimeError(f"NCAAM settled history read failed for {key}: {exc}") from exc
+        slate_day += timedelta(days=1)
+    return result
+
+
+def _settled_base_context_day(db, team_ids, *, key, season, as_of, reference_version, revised_version):
     q = db._sql_text
     teams = ','.join(q(team) for team in sorted(team_ids))
-    dates = f"date_key >= {q(first_day)} AND date_key < {q(day)}"
+    dates = f"date_key={q(key)}"
     # Materialize the small requested-final set first and parse only related
     # documents. Joining date-ranged raw rows otherwise allows repeated range
     # scans and repeated JSON parsing as recent market snapshots accumulate.
