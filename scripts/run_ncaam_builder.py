@@ -312,7 +312,9 @@ def run(args):
     if not pending or not (args.commit or args.evaluate):
         return 0
     from shared.ncaaf_auto_builder import eligible_markets
+    emit("market_input_read_started", date=day)
     markets, rejected = eligible_markets(store.rows(db, "weekly_market_trends", day), now)
+    emit("market_input_read_finished", date=day, markets=len(markets))
     for row in rejected:
         emit("market_rejected", detail=row)
     # The schedule request already contains current bookmaker lines. Reuse it
@@ -346,10 +348,13 @@ def run(args):
     team_moments = None
     if model_version == REVISED_MODEL_VERSION:
         team_ids = {game[f'{side}_id'] for game in modeled_slate for side in ('away', 'home')}
+        emit("settled_context_read_started", date=day, teams=len(team_ids))
         settled = store.settled_base_context(db, team_ids, first_day=max(ACTIVE_FROM, f'{season-1}-09-01'),
             day=day, season=season, as_of=now.isoformat(),
             reference_version=MODEL_VERSION, revised_version=REVISED_MODEL_VERSION)
+        emit("settled_context_read_finished", date=day, games=len(settled))
         team_moments = prior_team_moments(team_ids, day, season, settled)
+    emit("model_input_read_started", date=day)
     bundle, player_inputs = load_model_inputs(db, day, season, datetime.now(timezone.utc), args.commit)
     matchup_policy = load_policy()
     spread_policy = matchup_policy

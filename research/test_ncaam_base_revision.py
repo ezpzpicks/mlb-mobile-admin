@@ -36,9 +36,9 @@ def test_the_response_history_uses_one_pregame_reference_per_available_final():
             conn.execute("INSERT INTO dataset_rows VALUES ('NCAAM',?,(SELECT COUNT(*)+1 FROM dataset_rows),?,?,?)",
                          (dataset, json.dumps(row), day, f"{day}|ncaam|{gid}"))
 
-        def game(gid, day, result):
+        def game(gid, day, result, *, away_id="66", home_id="150"):
             tip = day + "T21:00:00Z"
-            save("schedule", gid, day, {"Game ID": gid, "Away Team ID": "66", "Home Team ID": "150",
+            save("schedule", gid, day, {"Game ID": gid, "Away Team ID": away_id, "Home Team ID": home_id,
                 "Away Team": "Away", "Home Team": "Home", "Result Updated": result,
                 "Status": "STATUS_FINAL", "Completed": "TRUE", "Game Time": tip, "Season": "2027",
                 "Source": "ESPN NCAAM schedule; ScoresAndOdds market lines", "Away Score": "70", "Home Score": "80"})
@@ -55,6 +55,9 @@ def test_the_response_history_uses_one_pregame_reference_per_available_final():
         game("123", "2026-12-07", "2026-12-08T00:00:00Z")
         game("456", "2026-12-07", "2026-12-09T00:00:00Z")
         game("789", "2026-12-08", "2026-12-08T23:00:00Z")
+        game("999", "2026-12-07", "2026-12-08T00:00:00Z", away_id="400", home_id="401")
+        # Out-of-scope snapshot documents must not be parsed in the history join.
+        save("ncaam_market_projection_updates", "999", "2026-12-07", {"Details JSON": "not-json"})
         settled = settled_base_context(Store, {"66", "150"}, first_day="2026-12-07", day="2026-12-08",
             season=2027, as_of="2026-12-08T23:30:00Z", reference_version=MODEL_VERSION, revised_version=REVISED_MODEL)
         assert [(g["day"], g["actual_margin"], g["reference_margin"]) for g in settled] == [("2026-12-07", 10, 4)]
