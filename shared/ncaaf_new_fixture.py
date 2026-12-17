@@ -74,7 +74,7 @@ def ordered_teams(comp):
     return tuple((str(sides[side]["id"]), str(sides[side]["location"])) for side in ("away", "home"))
 
 
-def confirm_team(data, team, event, comp, ordered, clock, get_group):
+def confirm_team(data, team, event, comp, ordered, clock, get_group, get_team=None):
     school = data["team"]
     season, season_type = event["season"]["year"], event["season"]["type"]
     if ((str(school["id"]), school["location"]) != team or data["season"]["year"] != season
@@ -109,6 +109,26 @@ def confirm_team(data, team, event, comp, ordered, clock, get_group):
                 if (not start or prior.get("timeValid") is not True or str(prior["id"]) != str(other["id"])
                         or team not in ordered_teams(prior) or start >= clock):
                     raise ValueError("unverified_previous_kickoff")
+                previous.append(start)
+    if not previous and season_type == 3 and get_team is not None:
+        # ESPN's postseason-filtered team schedule omits completed regular
+        # season games. The wrapper still describes the current postseason;
+        # verify the season type on every completed event used as rest proof.
+        regular = get_team(team[0], season, 2)
+        identity = regular["team"]
+        if ((str(identity["id"]), identity["location"]) != team
+                or regular["season"]["year"] != season):
+            raise ValueError("regular_team_season_identity_conflict")
+        for other in regular["events"]:
+            for prior in other["competitions"]:
+                if prior["status"]["type"].get("completed") is not True:
+                    continue
+                start = utc_clock(prior["date"])
+                if (not start or start >= clock or start != utc_clock(other["date"])
+                        or prior.get("timeValid") is not True or str(prior["id"]) != str(other["id"])
+                        or str(other["id"]) == str(event["id"]) or team not in ordered_teams(prior)
+                        or other["season"]["year"] != season or other["seasonType"]["type"] != 2):
+                    raise ValueError("unverified_regular_previous_kickoff")
                 previous.append(start)
     if not previous:
         raise ValueError("missing_previous_kickoff")
@@ -155,7 +175,7 @@ def new_row(event, get_team, stored, get_group):
             row[field] = values.pop()
     for side, team in zip(("Away", "Home"), teams):
         data = get_team(team[0], season, season_type)
-        row[f"{side} Rest"] = confirm_team(data, team, event, comp, teams, clock, get_group)
+        row[f"{side} Rest"] = confirm_team(data, team, event, comp, teams, clock, get_group, get_team)
         row[f"{side} Team"] = team[1]
         row[f"{side} Classification"] = "fbs"
     return row

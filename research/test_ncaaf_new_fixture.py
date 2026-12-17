@@ -143,3 +143,42 @@ def test_new_fixture_uses_the_scheduled_compute_entry_point(missing, monkeypatch
             compute(builder,row,market,ratings)
     else:
         assert compute(builder,row,market,ratings)["projection"]["matchup_projection_applied"]
+
+
+@pytest.mark.parametrize("fault", [None, "schedule_identity", "event_season", "event_type", "event_clock", "incomplete"])
+def test_bowl_uses_separate_verified_regular_season_rest(fault):
+    f = FIXTURES[-1]
+    _, event, schools = inputs(f)
+    event["season"]["type"] = event["seasonType"]["type"] = 3
+    regular = deepcopy(schools)
+    for team_id, payload in schools.items():
+        payload["season"]["type"] = 3
+        payload["events"] = [deepcopy(event)]
+        regular[team_id]["events"] = regular[team_id]["events"][:1]
+        # ESPN's wrapper reflects the current postseason on both endpoints.
+        regular[team_id]["season"]["type"] = 3
+        prior = regular[team_id]["events"][0]
+        prior["date"] = prior["competitions"][0]["date"]
+        prior["season"] = {"year": 2026}
+        prior["seasonType"] = {"type": 2}
+    home = regular[f["home"]["team_id"]]
+    prior = home["events"][0]
+    if fault == "schedule_identity": home["team"]["id"] = "1234"
+    if fault == "event_season": prior["season"]["year"] = 2025
+    if fault == "event_type": prior["seasonType"]["type"] = 3
+    if fault == "event_clock": prior["date"] = event["date"]
+    if fault == "incomplete": prior["competitions"][0]["status"]["type"]["completed"] = False
+    requests = []
+    def read(team_id, year, season_type):
+        requests.append((team_id, year, season_type))
+        return (schools if season_type == 3 else regular)[team_id]
+    rows, issues = resolve_builder_schedule([], [event], DAY, NOW, read)
+    for side in ("away", "home"):
+        team_id = f[side]["team_id"]
+        assert requests.index((team_id, 2026, 3)) < requests.index((team_id, 2026, 2))
+    if fault:
+        assert not rows and issues[0]["category"] == "new_fixture_unavailable"
+        return
+    assert len(rows) == 1 and rows[0]["Season Type"] == "postseason"
+    assert all(6 <= rows[0][f"{side} Rest"] <= 8 for side in ("Away","Home"))
+    assert issues[0]["category"] == "new_fixture_verified"
