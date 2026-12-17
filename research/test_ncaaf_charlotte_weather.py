@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import unittest
 
-from shared.ncaaf_fixture_weather import fixture_forecast, instant
+from shared.ncaaf_fixture_weather import fixture_forecast, instant, stadium
 
 
 class CharlotteKickoffWeather(unittest.TestCase):
@@ -35,3 +35,19 @@ class CharlotteKickoffWeather(unittest.TestCase):
         ]:
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, reason):
                 self.forecast(dict(self.row, **change))
+
+
+class BowlVenueCoordinates(unittest.TestCase):
+    def test_exact_bowl_venue_uses_attributed_stadium_geometry(self):
+        for identifier, name, location, lat, lon, zone, feature in [
+            ("3715", "Flagler Credit Union Stadium", "Boca Raton, FL", 26.3760708, -80.1019601, "America/New_York", "342629210"),
+            ("3886", "Raymond James Stadium", "Tampa, FL", 27.97596855, -82.5033558, "America/New_York", "154387076"),
+            ("3801", "LaVell Edwards Stadium", "Provo, UT", 40.2574692, -111.65458195, "America/Denver", "36322635"),
+        ]:
+            row = {"Verified Schedule": True, "Venue ID": identifier, "Stadium": name, "Location": location}
+            with self.subTest(venue=identifier):
+                self.assertEqual(stadium(row), (lat, lon, zone, "https://www.openstreetmap.org/way/" + feature))
+                with self.assertRaisesRegex(ValueError, "venue identity conflict"):
+                    stadium(dict(row, Location="Different city"))
+                with self.assertRaisesRegex(ValueError, "coordinates disagree"):
+                    stadium(dict(row, Latitude=lat + .1, Longitude=lon))

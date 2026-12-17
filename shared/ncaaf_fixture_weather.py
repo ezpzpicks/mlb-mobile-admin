@@ -10,6 +10,11 @@ NWS = "https://api.weather.gov"
 # Stadium feature coordinates © OpenStreetMap contributors (ODbL).
 # https://www.openstreetmap.org/copyright ; feature IDs allow independent review.
 STADIUMS = {
+    # FAU renamed FAU Stadium to Flagler Credit Union Stadium in 2024:
+    # https://fausports.com/facilities/flagler-credit-union-stadium/79
+    "3715": ("Flagler Credit Union Stadium", "Boca Raton, FL", 26.3760708, -80.1019601, "America/New_York", "way/342629210"),
+    "3886": ("Raymond James Stadium", "Tampa, FL", 27.97596855, -82.5033558, "America/New_York", "way/154387076"),
+    "3801": ("LaVell Edwards Stadium", "Provo, UT", 40.2574692, -111.65458195, "America/Denver", "way/36322635"),
     "3628": ("Bank of America Stadium", "Charlotte, NC", 35.2257740, -80.8528276, "America/New_York", "way/180768146"),
     "3992": ("Williams Stadium (VA)", "Lynchburg, VA", 37.3543075, -79.1749196, "America/New_York", "way/897718684"),
     "3971": ("University Stadium (NM)", "Albuquerque, NM", 35.0669178, -106.6282458, "America/Denver", "way/664199247"),
