@@ -73,6 +73,9 @@ def save_once_transaction(db, builder, result, market, now=None, preview=False):
     # Keep the same personnel history as an explicit admin save, but flush only
     # after this game's transaction has passed its manual-save protection gate.
     from builders import cfb_covers
+    from shared.cfb_postseason_history import season_type
+
+    postseason = season_type(game.get("Season Type")) == 3
     for kind, dataset, columns, keys in [
         ("starters", cfb_covers.STARTER_HISTORY_TAB, cfb_covers.STARTER_HISTORY_COLUMNS,
          ["Season", "Week", "Team", "Unit", "Position", "Player"]),
@@ -82,6 +85,10 @@ def save_once_transaction(db, builder, result, market, now=None, preview=False):
         pending = cfb_covers._pending(builder, kind)
         if pending:
             import pandas as pd
+            # Postseason Week 1 is a different fixture from regular Week 1.
+            # Preserve incumbent regular-season deduplication.
+            if postseason:
+                keys = [*keys, "Game ID"]
             specs.append((dataset, _normalized_records(pd.DataFrame(pending), columns), list(columns), keys))
 
     completion = {"Sport": "CFB", "Date": day, "Game ID": game_id,

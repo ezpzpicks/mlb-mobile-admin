@@ -25,6 +25,9 @@ from shared.ncaaf_auto_builder import (
 )
 from shared.ncaaf_schedule_clock import candidate, fetch_scoreboard
 from shared.ncaaf_fixture_weather import fixture_forecast
+from shared.cfb_postseason_history import (
+    current_history, prepare_history, season_type, use_history,
+)
 from shared.ncaaf_new_fixture import resolve_builder_schedule
 from shared.college_market_lines import fetch_covers_markets, missing_schedule_games
 
@@ -55,21 +58,22 @@ def prepare_builder(db):
 
 def ratings_for_week(builder, season, week, db, commit):
     import pandas as pd
-    existing = builder._get_cached_ratings(season, week)
+    history = current_history(season)
+    existing = pd.DataFrame() if history else builder._get_cached_ratings(season, week)
     deadline = time.monotonic() + 600
     while True:
         ratings = builder._ensure_automatic_ratings(season, week)
         if ratings is not None and not ratings.empty:
             break
         warning = str(builder.st.session_state.get("cfb_auto_ratings_warning", ""))
-        if time.monotonic() >= deadline:
+        if warning.startswith("Verified CFB ratings rebuild failed:") or time.monotonic() >= deadline:
             raise RuntimeError(f"Complete model data is not ready: {warning}")
         emit("waiting_for_model_data", season=season, week=week, detail=warning)
         time.sleep(5)
     # All gates above are the production admin's gates. A newly built, verified
     # weekly snapshot is persisted once, rather than rebuilt for each matchup.
     saved_verified = not existing.empty and "Source" in existing and existing["Source"].astype(str).str.contains("full-input-verified", regex=False).all()
-    if commit and not saved_verified:
+    if commit and not history and not saved_verified:
         all_ratings = builder._sheet(builder.RATINGS_TAB, builder.RATING_COLUMNS)
         if not all_ratings.empty:
             keep = ~((all_ratings["Season"].astype(str) == str(season)) &
@@ -229,13 +233,34 @@ def run(args):
         failures = 0
         for market, game in pending[:args.limit]:
             try:
-                key = (int(float(game["Season"])), int(float(game["Week"])))
-                if key not in context:
-                    context[key] = ratings_for_week(builder, *key, db, args.commit)
-                if market.kickoff <= datetime.now(timezone.utc):
-                    emit("skipped", game=market.summary()["game"], reason="game started while preparing model inputs")
-                    continue
-                result = compute(builder, game, market, context[key])
+                season, week = int(float(game["Season"])), int(float(game["Week"]))
+                history = None
+                if season_type(game.get("Season Type")) == 3:
+                    history = prepare_history(
+                        builder._espn_games_payload(season), season=season,
+                        cutoff=market.kickoff,
+                        teams=(game["Away Team"], game["Home Team"]),
+                        canonicalize=builder._canonical_team_name,
+                    )
+                    emit("postseason_rating_window", game_id=str(game["Game ID"]),
+                         fixture_week=week, model_week=history.model_week,
+                         completed_regular_games=len(history.game_ids), cutoff=history.cutoff.isoformat())
+                model_week = history.model_week if history else week
+                key = (season, model_week, history)
+                with use_history(history):
+                    if key not in context:
+                        try:
+                            context[key] = ratings_for_week(builder, season, model_week, db, args.commit)
+                        except Exception as exc:
+                            # A terminal failure cannot resolve by polling the
+                            # same completed worker for each game in the batch.
+                            context[key] = exc
+                    if isinstance(context[key], Exception):
+                        raise context[key]
+                    if market.kickoff <= datetime.now(timezone.utc):
+                        emit("skipped", game=market.summary()["game"], reason="game started while preparing model inputs")
+                        continue
+                    result = compute(builder, game, market, context[key])
                 saved = save_once(db, builder, result, market, preview=preview) if args.commit else False
                 slate = builder.slate_row(result).iloc[0]
                 emit("built", phase="preview" if preview else "pregame", game=market.summary()["game"], game_id=str(game["Game ID"]), saved=saved,

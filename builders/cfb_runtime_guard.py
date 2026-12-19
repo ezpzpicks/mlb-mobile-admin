@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime
 import math
 import threading
@@ -19,13 +20,15 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+from shared.cfb_postseason_history import current_history
+
 
 _SHEETS_LOCK = threading.Lock()
 _RATINGS_BUILD_EXECUTOR = ThreadPoolExecutor(
     max_workers=1,
     thread_name_prefix="ezpz-cfb-ratings",
 )
-_RATINGS_BUILD_JOBS: dict[tuple[int, int], Future] = {}
+_RATINGS_BUILD_JOBS: dict[tuple, Future] = {}
 _RATINGS_BUILD_JOB_LOCK = threading.Lock()
 
 
@@ -213,6 +216,8 @@ def install_runtime_guard(cfb_builder: Any) -> None:
 
     def _ratings_build_job(season: int, week: int, *, force: bool = False) -> Future:
         key = (int(season), int(week))
+        if (history := current_history(season)) is not None:
+            key += (history,)
         with _RATINGS_BUILD_JOB_LOCK:
             job = _RATINGS_BUILD_JOBS.get(key)
             if force and job is not None and job.done():
@@ -220,7 +225,7 @@ def install_runtime_guard(cfb_builder: Any) -> None:
                 job = None
             if job is None:
                 job = _RATINGS_BUILD_EXECUTOR.submit(
-                    _build_verified_ratings,
+                    copy_context().run, _build_verified_ratings,
                     int(season),
                     int(week),
                 )
@@ -297,7 +302,9 @@ def install_runtime_guard(cfb_builder: Any) -> None:
     def _ensure_automatic_ratings(season: int, week: int, force: bool = False) -> pd.DataFrame:
         season = int(season)
         week = int(week)
-        session_key = f"cfb_auto_ratings_{season}_{week}"
+        history = current_history(season)
+        session_key = f"cfb_auto_ratings_{season}_{week}" if history is None else (
+            f"cfb_playoff_ratings_{season}_{week}_{history.cutoff.isoformat()}_{hash(history)}")
 
         cached = st.session_state.get(session_key)
         cached_ready = (
@@ -308,7 +315,7 @@ def install_runtime_guard(cfb_builder: Any) -> None:
 
         saved = pd.DataFrame(columns=cfb_builder.RATING_COLUMNS)
         saved_ready = False
-        if not cached_ready:
+        if not cached_ready and history is None:
             saved = cfb_builder._get_cached_ratings(season, week)
             saved_ready = not force and _ratings_complete(saved, week)
 

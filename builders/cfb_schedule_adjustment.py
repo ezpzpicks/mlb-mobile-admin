@@ -21,6 +21,8 @@ excluded from this correction.
 """
 from __future__ import annotations
 
+from shared.cfb_postseason_history import current_history, subset
+
 import math
 from collections import defaultdict
 from dataclasses import dataclass
@@ -143,6 +145,11 @@ def _read_prior_games(cfb_builder: Any, season: int, week: int, target_date: str
         & data["Home Score"].notna()
     )
     data = data.loc[mask].copy()
+    history = current_history(season)
+    if history:
+        prior = data[data["Season"].lt(int(season))]
+        current = subset(data[data["Season"].eq(int(season))], "Game ID", history)
+        data = pd.concat([prior, current], ignore_index=True)
     if data.empty:
         return data
 
@@ -311,6 +318,8 @@ def _fit_network(games: pd.DataFrame) -> dict[str, Any]:
 
 def _context(cfb_builder: Any, season: int, week: int, target_date: str = "") -> dict[str, Any]:
     key = (int(season), int(week), str(target_date or ""))
+    if (history := current_history(season)) is not None:
+        key += (history,)
     cached = _CONTEXT_CACHE.get(key)
     if cached is not None:
         return cached

@@ -9,6 +9,8 @@ Sportsbook spread/total are never regression predictors.
 """
 from __future__ import annotations
 
+from shared.cfb_postseason_history import current_history, input_week, subset
+
 from dataclasses import dataclass
 import math
 import unicodedata
@@ -84,7 +86,10 @@ def _completed_schedule(cfb_builder: Any, season: int, through_week: int | None 
         return frame
     done = frame[frame["Completed"].map(_truthy)].copy()
     done = done[pd.notna(done["Away Score"]) & pd.notna(done["Home Score"])].copy()
-    if through_week is not None:
+    history = current_history(season)
+    if history:
+        done = subset(done, "Game ID", history)
+    elif through_week is not None:
         done = done[pd.to_numeric(done["Week"], errors="coerce") < int(through_week)].copy()
     canonicalizer = getattr(cfb_builder, "_canonical_team_name", _normalize_team)
     for column in ("Away Team", "Home Team"):
@@ -174,6 +179,8 @@ def _team_summary(cfb_builder: Any, season: int, through_week: int | None = None
 
 def _context(cfb_builder: Any, season: int, week: int) -> tuple[dict[str, TeamStats], dict[str, TeamStats]]:
     key = (int(season), int(week))
+    if (history := current_history(season)) is not None:
+        key += (history,)
     cached = _CONTEXT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -227,7 +234,7 @@ def _team_score(features: dict[str, float]) -> float:
 
 def _regression_base(cfb_builder: Any, game: pd.Series) -> tuple[float, float, dict[str, float], dict[str, float]]:
     season = int(_num(game.get("Season"), getattr(cfb_builder, "DEFAULT_SEASON", 2026)))
-    week = int(_num(game.get("Week"), 1.0))
+    week = input_week(season, int(_num(game.get("Week"), 1.0)))
     canonicalizer = getattr(cfb_builder, "_canonical_team_name", _normalize_team)
     away_team = canonicalizer(game.get("Away Team"))
     home_team = canonicalizer(game.get("Home Team"))

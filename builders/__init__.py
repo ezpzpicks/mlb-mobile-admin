@@ -236,6 +236,7 @@ def _patch_cfb_builder(module: Any) -> Any:
                 "season": int(module._num(row.get("season"), season)),
                 "week": int(module._num(row.get("week"), 0)),
                 "seasonType": module._text(row.get("season_type"), "regular"),
+                "historySeasonType": module._text(row.get("season_type")),
                 "startDate": module._text(row.get("start_date")),
                 "awayTeam": away,
                 "homeTeam": home,
@@ -548,6 +549,7 @@ def _patch_cfb_builder(module: Any) -> Any:
         return _finite(raw_current.get(edge_sources.get(column, column)))
 
     def _build_team_ratings(season: int, week: int) -> Any:
+        from shared.cfb_postseason_history import current_history
         """Build ratings without letting missing current data erase the prior season."""
         prior_frame, prior_avail = module._season_features(season - 1, None)
         current_frame, current_avail = module._season_features(season, week)
@@ -698,6 +700,11 @@ def _patch_cfb_builder(module: Any) -> Any:
             message = f"CFB {season} Week {week} ratings failed validation. The model refused to save a flat neutral rating table."
             _set_ratings_warning(message)
             raise RuntimeError(message)
+
+        # A date-bounded playoff projection must never overwrite a normal
+        # numeric-week snapshot or persist incidental ratings on a dry run.
+        if current_history(season):
+            return output
 
         existing = module._sheet(module.RATINGS_TAB, module.RATING_COLUMNS)
         if existing is None or existing.empty:

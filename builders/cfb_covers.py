@@ -7,6 +7,8 @@ return-from-injury inference improve as the season progresses.
 """
 from __future__ import annotations
 
+from shared.cfb_postseason_history import current_history, subset as history_subset
+
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
@@ -1062,6 +1064,12 @@ def _prior_rows(builder: Any, tab: str, columns: list[str], team: str, season: i
     if frame.empty:
         return frame
     subset = frame[(frame["Season"].astype(str) == str(season)) & (frame["Team"].map(_norm) == _norm(team))].copy()
+    if (history := current_history(season)) is not None:
+        # Retain the provider's fixture week on new rows, but use verified
+        # regular-season game IDs when reading earlier roster observations.
+        bounded = history_subset(subset, "Game ID", history)
+        observed = pd.to_datetime(bounded["Observed Date"], errors="coerce", utc=True)
+        return bounded.loc[observed.lt(history.cutoff)].copy()
     return subset[pd.to_numeric(subset.get("Week"), errors="coerce") < int(week)].copy()
 
 
