@@ -30,6 +30,7 @@ import pandas as pd
 import requests
 import streamlit as st
 
+from shared.cfb_postseason_history import current_history, subset
 from shared.modeling import american_implied_probability, clamp, expected_value_per_unit
 from shared.storage import get_or_create_worksheet, read_sheet, sheets_ready, write_sheet
 from shared.public_contract import (
@@ -630,6 +631,7 @@ def _espn_games_payload(season: int) -> list[dict[str, Any]]:
             "season": int(_num(_first(season_obj, ["year"], season), season)),
             "week": int(_num(_first(week_obj, ["number"], _dig(event, "week.number", default=0)), 0)),
             "seasonType": "postseason" if int(season_type) == 3 else "regular",
+            "historySeasonType": (event.get("season") or {}).get("type"),
             "startDate": _text(_first(comp, ["date"], event.get("date", ""))),
             "awayTeam": away_name,
             "homeTeam": home_name,
@@ -1105,7 +1107,10 @@ def _pbp_team_metrics(season: int, through_week: int | None) -> pd.DataFrame:
     frame = _open_pbp_frame(season).copy()
     if frame.empty:
         return pd.DataFrame()
-    if "week" in frame.columns and through_week is not None:
+    history = current_history(season)
+    if history is not None:
+        frame = subset(frame, "game_id", history)
+    elif "week" in frame.columns and through_week is not None:
         frame = frame[pd.to_numeric(frame["week"], errors="coerce") < int(through_week)]
     frame["offense"] = _series(frame, "offense", "").map(_canonical_team_name)
     frame["defense"] = _series(frame, "defense", "").map(_canonical_team_name)
@@ -1413,7 +1418,11 @@ def _open_feature_bundle(season: int, through_week: int | None) -> dict[str, Any
     for column in ("Away Team", "Home Team"):
         if column in games.columns:
             games[column] = games[column].map(_canonical_team_name)
-    results = _result_strength(games, through_week)
+    history = current_history(season)
+    games = subset(games, "Game ID", history)
+    # The postseason allowlist is exact game IDs, not a provider-week comparison.
+    result_week = None if history else through_week
+    results = _result_strength(games, result_week)
     pbp = _pbp_team_metrics(season, through_week)
     if "Team" in pbp.columns:
         pbp["Team"] = pbp["Team"].map(_canonical_team_name)
@@ -1428,12 +1437,26 @@ def _open_feature_bundle(season: int, through_week: int | None) -> dict[str, Any
         current=current_roster,
         previous=previous_roster,
     )
-    ratings = _open_power_ratings(games, through_week)
+    ratings = _open_power_ratings(games, result_week)
     merged = pd.DataFrame({"Team": fbs_teams})
     for feature in [results, pbp, roster, ratings]:
         if feature is not None and not feature.empty:
             merged = _merge_feature(merged, feature)
-    return {"games": games, "metrics": merged, "pbp_available": not pbp.empty, "roster_available": not roster.empty}
+    pbp_available, roster_available = not pbp.empty, not roster.empty
+    if history:
+        # A populated league frame cannot prove that the actual two teams have
+        # current-season football or returning-production inputs.
+        required = {_canonical_team_name(team) for team in history.required_teams}
+
+        def covered(frame, column, valid):
+            if not {"Team", column}.issubset(frame):
+                return False
+            rows = frame.loc[valid(pd.to_numeric(frame[column], errors="coerce")), "Team"]
+            return len(required) == 2 and required.issubset(set(rows))
+
+        pbp_available = covered(pbp, "Advanced Plays", lambda values: values.gt(0))
+        roster_available = covered(roster, "Returning Production", lambda values: values.between(0, 1))
+    return {"games": games, "metrics": merged, "pbp_available": pbp_available, "roster_available": roster_available}
 
 
 def _bundle_payload(endpoint: str, season: int, through_week: int | None) -> list[dict[str, Any]]:

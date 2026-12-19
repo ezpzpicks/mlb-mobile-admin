@@ -16,6 +16,8 @@ coefficients.
 """
 from __future__ import annotations
 
+from shared.cfb_postseason_history import current_history, input_week
+
 import json
 import math
 from pathlib import Path
@@ -149,6 +151,8 @@ def _load_pbp_metrics(cfb_builder: Any, season: int, week: int | None) -> pd.Dat
 
 def _metric_context(cfb_builder: Any, season: int, week: int) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
     key = (int(season), int(week))
+    if (history := current_history(season)) is not None:
+        key += (history,)
     cached = _METRIC_CONTEXT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -193,7 +197,7 @@ def _matchup_mean(away_offense: float, home_defense: float, home_offense: float,
 
 def _feature_row(cfb_builder: Any, game: pd.Series, game_script_margin: float) -> dict[str, float]:
     season = int(_num(game.get("Season"), getattr(cfb_builder, "DEFAULT_SEASON", 2026)))
-    week = int(_num(game.get("Week"), 1.0))
+    week = input_week(season, int(_num(game.get("Week"), 1.0)))
     canonicalizer = getattr(cfb_builder, "_canonical_team_name", spread_reg._normalize_team)
     away = canonicalizer(game.get("Away Team"))
     home = canonicalizer(game.get("Home Team"))

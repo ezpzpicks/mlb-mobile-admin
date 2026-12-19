@@ -20,6 +20,8 @@ unchanged rather than applying a partial model.
 """
 from __future__ import annotations
 
+from shared.cfb_postseason_history import current_history
+
 import math
 from pathlib import Path
 import threading
@@ -386,6 +388,15 @@ def install_regime_adjustment(cfb_builder: Any) -> None:
         projection = original_project_matchup(game, ratings, away_personnel, home_personnel, environment)
         season = int(_num(game.get("Season"), getattr(cfb_builder, "DEFAULT_SEASON", ACTIVE_SEASON)))
         week = int(_num(game.get("Week"), 1.0))
+        if current_history(season):
+            # Weekly optional snapshots can reuse the same week numbers in
+            # bowls. They have no exact game-ID provenance for this window.
+            projection.update({
+                "regime_2026_applied": False,
+                "regime_2026_reason": "postseason_weekly_snapshot_not_proven",
+                "regime_2026_research_version": MODEL_RESEARCH_VERSION,
+            })
+            return projection
         if season != ACTIVE_SEASON or week < MIN_ACTIVE_WEEK:
             projection.update({
                 "regime_2026_applied": False,

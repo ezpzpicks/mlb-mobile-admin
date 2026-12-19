@@ -6,6 +6,8 @@ No result, final score or historical win percentage is a grading input.
 """
 from __future__ import annotations
 
+from shared.cfb_postseason_history import input_week
+
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -63,7 +65,7 @@ def benchmark(values):
 def collect_factors(builder, game, population):
     from builders import cfb_total_regression as totals
     season, week = int(number(game["Season"])), int(number(game["Week"]))
-    prior, current = totals._metric_context(builder, season, week)
+    prior, current = totals._metric_context(builder, season, input_week(season, week))
     # Map real PBP records to the published FBS population, excluding FCS teams.
     previous = {team_key(k): v for k, v in prior.items()}
     present = {team_key(k): v for k, v in current.items()}
