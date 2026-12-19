@@ -51,3 +51,23 @@ class BowlVenueCoordinates(unittest.TestCase):
                     stadium(dict(row, Location="Different city"))
                 with self.assertRaisesRegex(ValueError, "coordinates disagree"):
                     stadium(dict(row, Latitude=lat + .1, Longitude=lon))
+
+
+class PlayoffVenueCoordinates(unittest.TestCase):
+    def test_sat_first_round_coordinates_require_verified_exact_venue(self):
+        for venue, stadium_name, city, zone, feature in (
+            ("3853", "Neyland Stadium", "Knoxville, TN", "America/New_York", "relation/21459078"),
+            ("3910", "DKR-Texas Memorial Stadium", "Austin, TX", "America/Chicago", "way/128637559"),
+            ("3948", "Hard Rock Stadium", "Miami Gardens, FL", "America/New_York", "way/171419981"),
+        ):
+            row = {"Venue ID": venue, "Stadium": stadium_name, "Location": city, "Verified Schedule": True}
+            with self.subTest(venue=venue):
+                lat, lon, actual_zone, source = stadium(row)
+                self.assertEqual(actual_zone, zone)
+                self.assertEqual(source, "https://www.openstreetmap.org/" + feature)
+                with self.assertRaisesRegex(ValueError, "coordinates disagree"):
+                    stadium(dict(row, Latitude=lat + .1, Longitude=lon))
+                with self.assertRaisesRegex(ValueError, "identity conflict"):
+                    stadium(dict(row, Location="Different city"))
+                with self.assertRaisesRegex(ValueError, "unverified"):
+                    stadium(dict(row, **{"Verified Schedule": False}))
