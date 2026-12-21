@@ -91,6 +91,20 @@ def run(args):
         if args.commit:
             store.initialize_tracking()
         slate = fetch_slate(str(local.date()))
+        if args.commit and str(local.date()) >= "2026-12-21" and os.getenv("NBA_COMBINED_HISTORY_ENABLED") != "0":
+            try:
+                from builders.nba_combined_history import load as load_combined, prepare as prepare_combined
+                existing = store.combined_history_ids(str(local.date()))
+                targets = [g for g in slate["games"] if g["game_id"] not in existing and g["state"]=="pre"
+                           and g["status"]=="STATUS_SCHEDULED" and g["completed"] is False]
+                if targets:
+                    year = local.year + (local.month >= 7)
+                    prior = fetch_slate(str(local.date() - timedelta(days=1)))["games"]
+                    rows = list(prepare_combined(targets,str(local.date()),load_combined(year),prior_witness=prior))
+                    written = [r["gameId"] for r in rows if r["history"] is not None and store.save_combined_history(r)]
+                    emit("combined_spread_history",expected=len(targets),prepared=len(rows),written=written)
+            except Exception as exc:
+                emit("combined_spread_history_unavailable",error=type(exc).__name__)
         if args.commit or args.evaluate:
             try:
                 from builders.nba_rolling_writer import update_rolling

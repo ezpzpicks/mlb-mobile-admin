@@ -166,3 +166,23 @@ def load_ledger(*, seed_records=()) -> tuple[list[dict], list[dict]]:
     for o in observations:
         verify_record(o, RESULT_SCHEMA)
     return unique_predictions([*seed_records, *predictions]), observations
+
+
+def combined_history_ids(date_key):
+    """The pregame history snapshot is written once per dated game."""
+    db = _backend()
+    rows = _read_if_initialized(db, "SELECT game_id FROM nba_combined_spread_history WHERE date_key="+db._sql_text(date_key))
+    return {r["game_id"] for r in rows}
+
+
+def save_combined_history(row):
+    db = _backend()
+    q = db._sql_text
+    db._execute("CREATE TABLE IF NOT EXISTS nba_combined_spread_history "
+                "(date_key TEXT NOT NULL, game_id TEXT NOT NULL, tipoff TEXT NOT NULL, observed_at TEXT NOT NULL, "
+                "payload_json TEXT NOT NULL, PRIMARY KEY(date_key,game_id))")
+    fields=("date","gameId","tipoff","observedAt")
+    sql=("INSERT INTO nba_combined_spread_history(date_key,game_id,tipoff,observed_at,payload_json) SELECT "
+         +",".join(q(row[k]) for k in fields)+","+q(_payload(row))+" WHERE julianday("+q(row["observedAt"])+")<=julianday('now')"
+         +" AND julianday('now')<julianday("+q(row["tipoff"])+") ON CONFLICT DO NOTHING RETURNING game_id")
+    return bool(db._result_rows(db._execute(sql)))
