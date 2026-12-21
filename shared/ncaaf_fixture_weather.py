@@ -25,6 +25,9 @@ STADIUMS = {
     "3971": ("University Stadium (NM)", "Albuquerque, NM", 35.0669178, -106.6282458, "America/Denver", "way/664199247"),
     "3608": ("Allen E. Paulson Stadium", "Statesboro, GA", 32.4121444, -81.7833368, "America/New_York", "way/182052552"),
     "3653": ("Albertsons Stadium", "Boise, ID", 43.6027251, -116.1967837, "America/Boise", "relation/9450532"),
+    # Brooks Stadium / Benton Field, not the nearby Springs Brooks baseball venue:
+    # https://goccusports.com/sports/2018/5/24/facilities-brooks-stadium-html
+    "3654": ("Brooks Stadium (SC)", "Conway, SC", 33.7929364, -79.0174918, "America/New_York", "way/610210985"),
 }
 
 

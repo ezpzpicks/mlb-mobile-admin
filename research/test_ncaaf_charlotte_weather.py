@@ -71,3 +71,46 @@ class PlayoffVenueCoordinates(unittest.TestCase):
                     stadium(dict(row, Location="Different city"))
                 with self.assertRaisesRegex(ValueError, "unverified"):
                     stadium(dict(row, **{"Verified Schedule": False}))
+
+
+class MyrtleBeachBowlWeather(unittest.TestCase):
+    row = {"Game ID": "401874407", "Game Time": "2026-12-21T16:00:00Z",
+           "Verified Schedule": True, "Neutral Site": True, "Venue ID": "3654",
+           "Stadium": "Brooks Stadium (SC)", "Location": "Conway, SC"}
+
+    def test_exact_bowl_venue_and_existing_weather_gate(self):
+        self.assertEqual(stadium(self.row), (33.7929364, -79.0174918, "America/New_York",
+                                             "https://www.openstreetmap.org/way/610210985"))
+        # Protocol fixture only: not a live NOAA forecast or a model input.
+        point = "https://api.weather.gov/points/33.7929,-79.0175"
+        hourly = "https://api.weather.gov/gridpoints/ILM/1,2/forecast/hourly"
+        coords = [[-79.02, 33.79], [-79.01, 33.79], [-79.01, 33.80], [-79.02, 33.80], [-79.02, 33.79]]
+        responses = {
+            point: {"id": point, "geometry": {"type": "Point", "coordinates": [-79.0175, 33.7929]},
+                    "properties": {"@id": point, "gridId": "ILM", "gridX": 1, "gridY": 2,
+                                   "forecastHourly": hourly, "timeZone": "America/New_York"}},
+            hourly: {"geometry": {"type": "Polygon", "coordinates": [coords]},
+                     "properties": {"units": "us", "forecastGenerator": "HourlyForecastGenerator",
+                                    "updateTime": "2026-12-21T11:00:00Z", "generatedAt": "2026-12-21T13:20:00Z",
+                                    "periods": [{"startTime": "2026-12-21T11:00:00-05:00",
+                                                 "endTime": "2026-12-21T12:00:00-05:00",
+                                                 "temperature": 55, "temperatureUnit": "F", "windSpeed": "8 mph",
+                                                 "probabilityOfPrecipitation": {"unitCode": "wmoUnit:percent", "value": 5}}]}}
+        }
+        proof = fixture_forecast(self.row, responses.__getitem__, lambda: instant("2026-12-21T13:30:00Z"))
+        self.assertEqual((proof["game_id"], proof["venue_id"], proof["point"]), ("401874407", "3654", point))
+        self.assertEqual(proof["start"], "2026-12-21T11:00:00-05:00")
+        with self.assertRaisesRegex(ValueError, "received after kickoff"):
+            fixture_forecast(self.row, responses.__getitem__, lambda: instant("2026-12-21T16:00:00Z"))
+        with self.assertRaisesRegex(ValueError, "verified kickoff-hour forecast"):
+            fixture_forecast(self.row, {}.__getitem__, lambda: instant("2026-12-21T13:30:00Z"))
+
+    def test_does_not_accept_the_adjacent_baseball_stadium_or_unverified_schedule(self):
+        for fields, reason in [
+            ({"Stadium": "Springs Brooks Stadium"}, "identity conflict"),
+            ({"Location": "Myrtle Beach, SC"}, "identity conflict"),
+            ({"Latitude": 33.7933, "Longitude": -79.0149}, "coordinates disagree"),
+            ({"Verified Schedule": False}, "unverified"),
+        ]:
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, reason):
+                stadium(dict(self.row, **fields))
