@@ -28,6 +28,10 @@ STADIUMS = {
     # Brooks Stadium / Benton Field, not the nearby Springs Brooks baseball venue:
     # https://goccusports.com/sports/2018/5/24/facilities-brooks-stadium-html
     "3654": ("Brooks Stadium (SC)", "Conway, SC", 33.7929364, -79.0174918, "America/New_York", "way/610210985"),
+    # Dec. 22 bowls: point inside the mapped playing surface; exact ESPN venue/city required.
+    "11946": ("Juan Ramón Loubriel Stadium", "Bayamon", 18.3932652, -66.1508798, "America/Puerto_Rico", "way/778190331"),
+    "3652": ("Acrisure Bounce House", "Orlando, FL", 28.6082416, -81.1926254, "America/New_York", "way/157938236"),
+    "3766": ("Independence Stadium", "Shreveport, LA", 32.4755822, -93.79196, "America/Chicago", "way/134398065"),
 }
 
 

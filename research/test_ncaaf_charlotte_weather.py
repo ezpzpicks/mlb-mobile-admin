@@ -114,3 +114,23 @@ class MyrtleBeachBowlWeather(unittest.TestCase):
         ]:
             with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, reason):
                 stadium(dict(self.row, **fields))
+
+
+class December22BowlVenues(unittest.TestCase):
+    def test_exact_identity_and_rounded_field_coordinate(self):
+        for venue, name, location, lat, lon, zone, feature in (
+            ("11946", "Juan Ramón Loubriel Stadium", "Bayamon", 18.3932652, -66.1508798, "America/Puerto_Rico", "778190331"),
+            ("3652", "Acrisure Bounce House", "Orlando, FL", 28.6082416, -81.1926254, "America/New_York", "157938236"),
+            ("3766", "Independence Stadium", "Shreveport, LA", 32.4755822, -93.79196, "America/Chicago", "134398065"),
+        ):
+            row = {"Venue ID": venue, "Stadium": name, "Location": location, "Verified Schedule": True}
+            with self.subTest(venue=venue):
+                self.assertEqual(stadium(row), (lat, lon, zone, "https://www.openstreetmap.org/way/" + feature))
+                for change, regex in (
+                    ({"Stadium": "Wrong Stadium"}, "identity conflict"),
+                    ({"Location": "Wrong city"}, "identity conflict"),
+                    ({"Latitude": lat + 0.1, "Longitude": lon}, "coordinates disagree"),
+                    ({"Verified Schedule": False}, "unverified"),
+                ):
+                    with self.assertRaisesRegex(ValueError, regex):
+                        stadium(dict(row, **change))
