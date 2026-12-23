@@ -32,6 +32,9 @@ STADIUMS = {
     "11946": ("Juan Ramón Loubriel Stadium", "Bayamon", 18.3932652, -66.1508798, "America/Puerto_Rico", "way/778190331"),
     "3652": ("Acrisure Bounce House", "Orlando, FL", 28.6082416, -81.1926254, "America/New_York", "way/157938236"),
     "3766": ("Independence Stadium", "Shreveport, LA", 32.4755822, -93.79196, "America/Chicago", "way/134398065"),
+    # Dec. 23 neutral-site bowls: exact ESPN venue/city, OSM stadium features.
+    "3616": ("Amon G. Carter Stadium", "Fort Worth, TX", 32.7097507, -97.3680395, "America/Chicago", "way/468819191"),
+    "7311": ("Snapdragon Stadium", "San Diego, CA", 32.7842418, -117.1223904, "America/Los_Angeles", "way/1092512810"),
 }
 
 

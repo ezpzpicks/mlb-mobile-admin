@@ -116,12 +116,14 @@ class MyrtleBeachBowlWeather(unittest.TestCase):
                 stadium(dict(self.row, **fields))
 
 
-class December22BowlVenues(unittest.TestCase):
+class December22And23BowlVenues(unittest.TestCase):
     def test_exact_identity_and_rounded_field_coordinate(self):
         for venue, name, location, lat, lon, zone, feature in (
             ("11946", "Juan Ramón Loubriel Stadium", "Bayamon", 18.3932652, -66.1508798, "America/Puerto_Rico", "778190331"),
             ("3652", "Acrisure Bounce House", "Orlando, FL", 28.6082416, -81.1926254, "America/New_York", "157938236"),
             ("3766", "Independence Stadium", "Shreveport, LA", 32.4755822, -93.79196, "America/Chicago", "134398065"),
+            ("3616", "Amon G. Carter Stadium", "Fort Worth, TX", 32.7097507, -97.3680395, "America/Chicago", "468819191"),
+            ("7311", "Snapdragon Stadium", "San Diego, CA", 32.7842418, -117.1223904, "America/Los_Angeles", "1092512810"),
         ):
             row = {"Venue ID": venue, "Stadium": name, "Location": location, "Verified Schedule": True}
             with self.subTest(venue=venue):
