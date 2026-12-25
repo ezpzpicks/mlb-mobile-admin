@@ -77,7 +77,31 @@ def merge_games(schedule, boxes, shots):
     return games
 
 
-def historical_inputs(season, day, reader=archive):
+def isolated_invalid_box(expected, found, boxes):
+    """Return an auditable single-game quarantine, never fabricated box values.
+
+    Only permit one identified, physically incomplete two-team box in a
+    season with at least 100 final games; missing/ambiguous identities or broad outages
+    still fail closed.
+    """
+    missing = expected[~expected.game_id.isin(found.game_id)]
+    if len(expected) < 100 or len(missing) != 1 or not expected.game_id.is_unique:
+        return None
+    game = missing.iloc[0]
+    home, away = str(game.home_team_id), str(game.away_team_id)
+    rows = boxes[boxes.game_id.eq(game.game_id)]
+    if home == away or not all(t.isdigit() and len(t) == 10 for t in (home, away)):
+        return None
+    if len(rows) != 2 or set(rows.team_id.astype(str)) != {home, away}:
+        return None
+    stats = rows[["min", "poss"]].apply(pd.to_numeric, errors="coerce")
+    if not np.isfinite(stats.to_numpy()).all() or not ((stats["min"] < 47.9) | (stats["poss"] < 50)).any():
+        return None
+    return {"policy": "isolated-invalid-box-v1", "gameId": str(game.game_id),
+            "date": game.game_date.isoformat(), "homeTeamId": home, "awayTeamId": away}
+
+
+def historical_inputs(season, day, reader=archive, *, allow_isolated_invalid_box=False):
     with ThreadPoolExecutor(max_workers=4) as pool:
         keys = [(label,sy,cols) for sy in range(season-2,season+1) for label,cols in
                 [("schedule",SCHEDULE),("team_game_logs",BOX),("game_events",EVENTS)]]
@@ -95,9 +119,18 @@ def historical_inputs(season, day, reader=archive):
         raise InputError("NBA regular-season calendar is missing.")
     today = date.fromisoformat(day)
     found = pd.concat(games,ignore_index=True)
-    expected = regular[regular.game_date.lt(today) & regular.status.eq("final")].game_id
-    if expected.empty or not set(expected.iloc[-100:]).issubset(set(found.game_id)):
-        raise InputError("NBA box scores for the recent schedule are incomplete.")
+    expected = regular[regular.game_date.lt(today) & regular.status.eq("final")]
+    recent = expected.sort_values(["game_date", "start_time", "game_id"]).tail(100)
+    missing_recent = recent.empty or not set(recent.game_id).issubset(set(found.game_id))
+    # The writer's bounded fallback keeps the affected teams withheld until
+    # correction, even after the bad game ages out of the latest 100.
+    missing_season = not set(expected.game_id).issubset(set(found.game_id))
+    if missing_recent or (allow_isolated_invalid_box and missing_season):
+        quarantine = (isolated_invalid_box(expected, found, reads["team_game_logs", season])
+                      if allow_isolated_invalid_box else None)
+        if quarantine is None:
+            raise InputError("NBA box scores for the recent schedule are incomplete.")
+        found.attrs["quarantinedGame"] = quarantine
     return found, regular.game_date.min()
 
 

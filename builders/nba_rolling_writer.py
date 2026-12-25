@@ -5,7 +5,7 @@ from pathlib import Path
 
 from builders.nba_live import ET, digest
 from builders.nba_model import timestamp
-from builders.nba_rolling import RollingRatings, VERSION
+from builders.nba_rolling import RollingRatings, VERSION, team_id
 from builders.nba_rolling_availability import as_of_rotation_inputs, game_adjustment, game_report, month_impacts, official_report
 from builders.nba_rolling_inputs import historical_inputs
 from shared import nba_tracking_storage as store
@@ -36,9 +36,17 @@ def update_rolling(games, now, clock, persist, emit):
             latest[row["gameId"]] = row
     history = None
     daily = None
-    if len(latest) < len(upcoming):
-        history, opener = historical_inputs(season,date)
+    quarantine = None
+    # Retry the full history while any upcoming game's saved baseline was
+    # quarantined, so a real source correction replaces it before the lock.
+    if len(latest) < len(upcoming) or any(
+        row["baseline"].get("quarantinedGame") for row in latest.values()
+    ):
+        history, opener = historical_inputs(season,date,allow_isolated_invalid_box=True)
+        quarantine = history.attrs.get("quarantinedGame")
         daily = RollingRatings(history,date,season,opener)
+        if quarantine:
+            emit("rolling_nba_history_quarantined", **quarantine)
 
     report = impact = rotations = None
     listed_games = {}
@@ -67,8 +75,19 @@ def update_rolling(games, now, clock, persist, emit):
     saved_count = 0
     for game in upcoming:
         old = latest.get(game["game_id"])
-        baseline = old["baseline"] if old else daily.project(game)
-        injury = old.get("injury") if old else None
+        if quarantine and {team_id(game["home"]["name"]), team_id(game["away"]["name"])} & {
+            quarantine["homeTeamId"], quarantine["awayTeamId"]
+        }:
+            emit("rolling_nba_game_blocked_history", game_id=game["game_id"], source_game_id=quarantine["gameId"])
+            continue
+        # A recovered complete history replaces only quarantined baselines.
+        # Preserve all normal previously stored forecasts and issued grades.
+        rebuild = not old or (old["baseline"].get("quarantinedGame") is not None
+                              and old["baseline"].get("quarantinedGame") != quarantine)
+        baseline = daily.project(game) if rebuild else old["baseline"]
+        if rebuild and quarantine:
+            baseline["quarantinedGame"] = quarantine
+        injury = old.get("injury") if old and not rebuild else None
         if rotations is not None and (listed := listed_games.get(game["game_id"])):
             fresh = game_adjustment(game,baseline,report,listed,impact,rotations)
             if fresh:
