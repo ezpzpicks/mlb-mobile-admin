@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from builders.nfl_automation import ET, checked_depth, compute, environment, fetch_depth, game_market, input_identity, normalize_game, phase_for_game, preview_matches_flex_clock, weekly_inputs
+from builders.nfl_automation import ET, checked_depth, compute, environment, fetch_depth, game_market, input_identity, normalize_game, phase_for_game, preview_matches_flex_clock, resolve_date_schedule, same_scheduled_game, weekly_inputs
 from builders.nfl_rotowire_props import SourceError, apply_quotes, fetch_inactives, fetch_props
 from shared.ncaaf_auto_builder import timestamp
 from shared.nfl_auto_storage import NflDatabase, POLICY, records, save_run, upsert_results, publish_saved_early_props
@@ -112,23 +112,39 @@ def run(args):
     try:
         if args.commit:
             db.initialize()
-        rows = db.schedule(str(local.date()))
+        builder = None
+        schedule_cache = {}
+
+        def live_schedule(season):
+            nonlocal builder
+            if season not in schedule_cache:
+                if builder is None:
+                    builder = prepare_builder(db)
+                schedule_cache[season] = records(builder._schedule_for_season(season, refresh=True))
+            return schedule_cache[season]
+
+        def current_schedule(day):
+            return resolve_date_schedule(day, db.schedule(day), live_schedule, on_event=emit)
+
         if args.next_game:
+            # Preserve the read-only future deployment diagnostic.
             q = turso._sql_text
             day = str(local.date())
             rows = db.rows("schedule", where=f"COALESCE(NULLIF(date_key,''),json_extract(payload_json,'$.\"Game Date\"'))>={q(day)}")
-        games = []
-        for row in rows:
-            try:
-                game = normalize_game(row)
-                if timestamp(game["Game Time"]) > now:
-                    games.append(game)
-            except (SourceError, KeyError, ValueError) as exc:
-                emit("schedule_rejected", reason=str(exc))
-        if args.next_game:
+            games = []
+            for row in rows:
+                try:
+                    game = normalize_game(row)
+                    if timestamp(game["Game Time"]) > now:
+                        games.append(game)
+                except (SourceError, KeyError, ValueError) as exc:
+                    emit("schedule_rejected", reason=str(exc))
             games = sorted(games, key=lambda g: timestamp(g["Game Time"]))[:1]
             if not games:
                 raise SourceError("No upcoming NFL schedule matchup was available for the deployment trial.")
+        else:
+            games = [game for game in current_schedule(str(local.date()))
+                     if timestamp(game["Game Time"]) > now]
         previous = db.runs(str(local.date()))
         previews = {}
         for row in db.rows("game_previews", str(local.date())):
@@ -140,7 +156,8 @@ def run(args):
         emit("plan", mode="evaluate" if args.evaluate else "commit" if args.commit else "plan", games=[{"game_id": g["Game ID"], "game": f"{g['Away Team']} @ {g['Home Team']}", "kickoff": g["Game Time"], "phase": phase} for g, phase in plan])
         if not (args.evaluate or args.commit):
             return 0
-        builder = prepare_builder(db)
+        if builder is None:
+            builder = prepare_builder(db)
         if args.commit:
             emit("early_props_published", games=publish_saved_early_props(db, builder, games, previous, clock()))
             settle_recent(db, builder, now)
@@ -194,8 +211,11 @@ def run(args):
                 result = compute(builder, game, market, weekly_cache[key], depth, props, now=clock(), phase="early" if phase == "early_models" else phase, depth_at=depth_at, inactives=inactives)
                 changed = not baseline or baseline["input_hash"] != result["input_hash"]
                 # Recheck the schedule and kickoff after cold input preparation.
-                check = next((normalize_game(r) for r in db.schedule(game["Date"]) if str(r.get("Game ID")) == game["Game ID"]), None)
-                if not check or check["Game Time"] != game["Game Time"] or timestamp(check["Game Time"]) <= clock():
+                checked_games = ([normalize_game(r) for r in db.schedule(game["Date"])
+                                  if str(r.get("Game ID")) == game["Game ID"]]
+                                 if args.next_game else current_schedule(game["Date"]))
+                check = next((g for g in checked_games if g["Game ID"] == game["Game ID"]), None)
+                if not same_scheduled_game(game, check) or timestamp(check["Game Time"]) <= clock():
                     raise SourceError("NFL kickoff changed or elapsed while preparing the forecast.")
                 saved = save_run(db, builder, result, game, phase, clock()) if args.commit else False
                 emit("evaluated", game_id=game["Game ID"], phase=phase, saved=saved, changed=changed,

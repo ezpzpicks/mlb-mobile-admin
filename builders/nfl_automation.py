@@ -59,7 +59,7 @@ def reconcile_flex(game, kickoff):
 def preview_matches_flex_clock(game, rows):
     # These are *saved* preview clocks: do not normalize/reconcile them or
     # stale legacy builds would be mistaken for the corrected preview.
-    if not game.get("Verified Flex"):
+    if not game.get("Verified Flex") and not game.get("ESPN Game ID"):
         return bool(rows)
     return any(timestamp(r.get("Game Time")) == timestamp(game["Game Time"]) for r in rows)
 
@@ -80,6 +80,135 @@ def normalize_game(row):
         raise SourceError("Invalid NFL schedule identity.")
     game["Game Time"] = reconcile_flex(game, kickoff).isoformat()
     return game
+
+
+def espn_pregame_fixtures(day, *, get=None):
+    """Return exact same-Eastern-date NFL fixtures, never inferred schedule rows."""
+    get = get or requests.get
+    try:
+        resp = get("https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard",
+                   params={"dates": day.replace("-", "")}, timeout=12)
+        resp.raise_for_status()
+        payload = resp.json()
+        events = payload["events"]
+        if not isinstance(events, list):
+            raise ValueError("Invalid scoreboard events")
+        fixtures = []
+        for event in events:
+            status = event["status"]["type"]
+            if status["state"] != "pre" or status.get("completed"):
+                continue
+            kickoff = timestamp(event["date"])
+            if kickoff is None:
+                raise ValueError("Missing kickoff")
+            if str(kickoff.astimezone(ET).date()) != day:
+                continue
+            competition, = event["competitions"]
+            teams = competition["competitors"]
+            away, = [team_key(t["team"]["abbreviation"]) for t in teams if t["homeAway"] == "away"]
+            home, = [team_key(t["team"]["abbreviation"]) for t in teams if t["homeAway"] == "home"]
+            season = int(event["season"]["year"])
+            week = int((event.get("week") or payload["week"])["number"])
+            event_id = str(event["id"])
+            if away == home or not event_id.isdigit() or len(teams) != 2:
+                raise ValueError("Invalid fixture identity")
+            fixtures.append({"event_id": event_id, "away": away, "home": home,
+                             "kickoff": kickoff, "season": season, "week": week,
+                             "regular": int(event["season"]["type"]) == 2})
+        ids = [f["event_id"] for f in fixtures]
+        pairs = [(f["away"], f["home"]) for f in fixtures]
+        if len(ids) != len(set(ids)) or len(pairs) != len(set(pairs)):
+            raise ValueError("Duplicate scoreboard fixtures")
+        return fixtures
+    except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
+        raise SourceError(f"NFL dated scoreboard unavailable or invalid: {exc}") from exc
+
+
+def resolve_date_schedule(day, saved_rows, live_schedule, *, on_event=lambda *a, **kw: None, get=None):
+    """Discover missing current fixtures using ESPN + the native season schedule.
+
+    Only the ordinary forecast path writes anything. No synthetic native IDs,
+    schedule replacement, or changes to saved projections/grade policies.
+    """
+    def normalized(rows):
+        out = []
+        for row in rows:
+            try:
+                game = normalize_game(row)
+                if game["Date"] == day:
+                    out.append(game)
+            except (SourceError, KeyError, ValueError, TypeError) as exc:
+                on_event("schedule_rejected", reason=str(exc))
+        return out
+
+    saved = normalized(saved_rows)
+    try:
+        fixtures = espn_pregame_fixtures(day, get=get)
+    except SourceError as exc:
+        # Preserve the existing saved-only path for transient ESPN failure.
+        # Newly discovered rows are not admitted without a genuine scoreboard.
+        on_event("schedule_discovery_unavailable", reason=str(exc), saved=len(saved))
+        return saved
+
+    def match(game, fixture):
+        if (game["Away Team"], game["Home Team"], game["Season"]) != (
+                fixture["away"], fixture["home"], fixture["season"]):
+            return False
+        if fixture["regular"] and game["Week"] != fixture["week"]:
+            return False
+        if game["Game ID"] != f'{game["Season"]}_{game["Week"]:02d}_{game["Away Team"]}_{game["Home Team"]}':
+            return False
+        if timestamp(game["Game Time"]) != fixture["kickoff"]:
+            return False
+        if str(game.get("Completed", "")).lower() in {"true", "1", "yes"}:
+            return False
+        return not all(str(game.get(k, "")).strip() not in {"", "None", "nan"}
+                       for k in ("Away Score", "Home Score"))
+
+    live_by_season = {}
+    result = []
+    for fixture in fixtures:
+        candidates = [g for g in saved if match(g, fixture)]
+        source = "saved_schedule_verified"
+        if len(candidates) != 1:
+            season = fixture["season"]
+            if season not in live_by_season:
+                try:
+                    # Filter before normalizing: the season feed includes past
+                    # games and future placeholder kickoff times.
+                    current = live_schedule(season)
+                    live_by_season[season] = normalized(
+                        row for row in current if str(row.get("Game Date", row.get("Date", "")))[:10] == day)
+                except Exception as exc:
+                    on_event("schedule_discovery_unavailable", reason=f"{type(exc).__name__}: {exc}")
+                    live_by_season[season] = []
+            candidates = [g for g in live_by_season[season] if match(g, fixture)]
+            source = "live_schedule_recovered"
+        if len(candidates) != 1:
+            on_event("schedule_fixture_unresolved", event_id=fixture["event_id"],
+                     away=fixture["away"], home=fixture["home"], matches=len(candidates))
+            continue
+        game = {**candidates[0], "ESPN Game ID": fixture["event_id"]}
+        result.append(game)
+        if source == "live_schedule_recovered":
+            on_event("schedule_fixture_recovered", game_id=game["Game ID"],
+                     event_id=fixture["event_id"], kickoff=game["Game Time"],
+                     source="ESPN dated scoreboard + current native season schedule")
+    return result
+
+
+def same_scheduled_game(original, check):
+    """A new live-discovered fixture must still have fresh ESPN verification."""
+    if not check:
+        return False
+    fields = ("Game ID", "Away Team", "Home Team", "Season", "Week", "Date")
+    if not all(original.get(k) == check.get(k) for k in fields):
+        return False
+    if timestamp(original.get("Game Time")) is None or timestamp(original["Game Time"]) != timestamp(check.get("Game Time")):
+        return False
+    if original.get("ESPN Game ID") and original["ESPN Game ID"] != check.get("ESPN Game ID"):
+        return False
+    return True
 
 
 def phase_for_game(game, now, previous, *, game_preview_ready=True):
