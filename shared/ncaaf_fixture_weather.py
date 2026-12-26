@@ -35,6 +35,25 @@ STADIUMS = {
     # Dec. 23 neutral-site bowls: exact ESPN venue/city, OSM stadium features.
     "3616": ("Amon G. Carter Stadium", "Fort Worth, TX", 32.7097507, -97.3680395, "America/Chicago", "way/468819191"),
     "7311": ("Snapdragon Stadium", "San Diego, CA", 32.7842418, -117.1223904, "America/Los_Angeles", "way/1092512810"),
+    # Dec. 26 bowls: exact ESPN venue/location; points inside mapped stadiums or field surfaces.
+    # Hancock Whitney's field is inside OSM relation/17058985; Tempe is Frank Kush Field.
+    "4102": ("Yankee Stadium", "Bronx, NY", 40.82962, -73.9265, "America/New_York", "way/24801630"),
+    "4245": ("Fenway Park", "Boston, MA", 42.34668, -71.09734, "America/New_York", "relation/11188464"),
+    "6526": ("Hancock Whitney Stadium", "Mobile, AL", 30.696904, -88.192013, "America/Chicago", "way/1241586375"),
+    "3947": ("Mountain America Stadium", "Tempe, AZ", 33.42643, -111.93257, "America/Phoenix", "way/30420677"),
+    # Remaining known outdoor postseason venues through Jan. 2 ET.
+    "3852": ("Navy-Marine Corps Memorial Stadium", "Annapolis, MD", 38.9847567, -76.5070765, "America/New_York", "way/38305512"),
+    "7221": ("Protective Stadium", "Birmingham, AL", 33.52785, -86.80906, "America/Chicago", "way/1020016814"),
+    "4013": ("Camping World Stadium", "Orlando, FL", 28.5390398, -81.4027504, "America/New_York", "way/400475584"),
+    "3712": ("EverBank Stadium", "Jacksonville, FL", 30.32394, -81.63728, "America/New_York", "way/27258894"),
+    "3810": ("Nissan Stadium", "Nashville, TN", 36.16652, -86.77138, "America/Chicago", "way/58759639"),
+    "3946": ("Sun Bowl", "El Paso, TX", 31.77337, -106.50796, "America/Denver", "way/265062524"),
+    "1056": ("Rose Bowl", "Pasadena, CA", 34.16132, -118.16778, "America/Los_Angeles", "way/5208863"),
+    "3735": ("Gerald J. Ford Stadium", "Dallas, TX", 32.83785, -96.7828, "America/Chicago", "way/1312507360"),
+    # Arizona Stadium renamed Casino Del Sol Stadium in November 2025:
+    # https://arizonawildcats.com/news/2025/11/17/football-arizona-athletics-and-casino-del-sol-announce-transformative-60-million-plus-stadium-naming-rights-partnership
+    "3619": ("Casino Del Sol Stadium", "Tucson, AZ", 32.22886, -110.94878, "America/Phoenix", "way/31791120"),
+    "3805": ("Simmons Bank Liberty Stadium", "Memphis, TN", 35.12111, -89.97741, "America/Chicago", "way/127419516"),
 }
 
 

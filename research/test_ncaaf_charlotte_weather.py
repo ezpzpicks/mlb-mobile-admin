@@ -136,3 +136,37 @@ class December22And23BowlVenues(unittest.TestCase):
                 ):
                     with self.assertRaisesRegex(ValueError, regex):
                         stadium(dict(row, **change))
+
+
+class December26ThroughJanuary2BowlVenues(unittest.TestCase):
+    def test_exact_missing_coordinate_fallbacks_and_conflicts(self):
+        # ESPN postseason venue IDs and names; OSM verified points inside each
+        # stadium or its field. No weather or market input is fabricated here.
+        for venue, name, location, lat, lon, zone, feature in (
+            ("4102", "Yankee Stadium", "Bronx, NY", 40.82962, -73.9265, "America/New_York", "way/24801630"),
+            ("4245", "Fenway Park", "Boston, MA", 42.34668, -71.09734, "America/New_York", "relation/11188464"),
+            ("6526", "Hancock Whitney Stadium", "Mobile, AL", 30.696904, -88.192013, "America/Chicago", "way/1241586375"),
+            ("3947", "Mountain America Stadium", "Tempe, AZ", 33.42643, -111.93257, "America/Phoenix", "way/30420677"),
+            ("3852", "Navy-Marine Corps Memorial Stadium", "Annapolis, MD", 38.9847567, -76.5070765, "America/New_York", "way/38305512"),
+            ("7221", "Protective Stadium", "Birmingham, AL", 33.52785, -86.80906, "America/Chicago", "way/1020016814"),
+            ("4013", "Camping World Stadium", "Orlando, FL", 28.5390398, -81.4027504, "America/New_York", "way/400475584"),
+            ("3712", "EverBank Stadium", "Jacksonville, FL", 30.32394, -81.63728, "America/New_York", "way/27258894"),
+            ("3810", "Nissan Stadium", "Nashville, TN", 36.16652, -86.77138, "America/Chicago", "way/58759639"),
+            ("3946", "Sun Bowl", "El Paso, TX", 31.77337, -106.50796, "America/Denver", "way/265062524"),
+            ("1056", "Rose Bowl", "Pasadena, CA", 34.16132, -118.16778, "America/Los_Angeles", "way/5208863"),
+            ("3735", "Gerald J. Ford Stadium", "Dallas, TX", 32.83785, -96.7828, "America/Chicago", "way/1312507360"),
+            ("3619", "Casino Del Sol Stadium", "Tucson, AZ", 32.22886, -110.94878, "America/Phoenix", "way/31791120"),
+            ("3805", "Simmons Bank Liberty Stadium", "Memphis, TN", 35.12111, -89.97741, "America/Chicago", "way/127419516"),
+        ):
+            row = {"Venue ID": venue, "Stadium": name, "Location": location, "Verified Schedule": True}
+            with self.subTest(venue=venue):
+                self.assertEqual(stadium(row), (lat, lon, zone, "https://www.openstreetmap.org/" + feature))
+                for change, regex in (
+                    ({"Stadium": "Wrong venue"}, "identity conflict"),
+                    ({"Location": "Wrong city"}, "identity conflict"),
+                    ({"Latitude": lat + 0.1, "Longitude": lon}, "coordinates disagree"),
+                    ({"Verified Schedule": False}, "unverified"),
+                    ({"Weather Coordinates Conflict": True}, "conflicting venue"),
+                ):
+                    with self.assertRaisesRegex(ValueError, regex):
+                        stadium(dict(row, **change))
