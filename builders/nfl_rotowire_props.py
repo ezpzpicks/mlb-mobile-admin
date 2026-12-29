@@ -203,26 +203,47 @@ def apply_quotes(frame, game, report, *, now, books=BOOKS):
     return output, matched
 
 
-def fetch_inactives(*, on_event=None):
-    html, status = read_public_html(INACTIVES_URL)
+def parse_inactives_html(html, *, observed_at=None):
+    """Validate each identified team independently; never retain an invalid card."""
     soup = BeautifulSoup(html, "html.parser")
     title = soup.select_one(".page-title")
     year = re.search(r"\b(20\d{2})\b", title.get_text(" ", strip=True) if title else "")
     main = soup.select_one("main")
     if main is None or year is None:
         raise SourceError("RotoWire inactive-list layout or season is missing.")
-    teams = {}
+    teams, seen, rejected = {}, set(), {}
     for box in main.select(".col"):
         link = box.select_one('a[href*="/nfl-depth-charts/"]')
         if link is None:
             continue
+        # An unrecognized or ambiguous team label is still a source error:
+        # without a verified identity the card cannot safely be scoped.
         team = team_key(link.get_text(" ", strip=True))
         players = [a.get_text(" ", strip=True) for a in box.select('li a[href*="/football/player/"]')]
-        if not 3 <= len(players) <= 10 or len({name_key(p) for p in players}) != len(players) or team in teams:
-            raise SourceError("RotoWire inactive list is incomplete or duplicated.")
+        reason = None
+        if team in seen:
+            reason = "duplicate team card"
+        elif not 3 <= len(players) <= 10:
+            reason = f"incomplete or invalid player count ({len(players)})"
+        elif len({name_key(p) for p in players}) != len(players):
+            reason = "duplicate player identity"
+        seen.add(team)
+        if reason is not None:
+            rejected[team] = reason
+            # A duplicate (including a malformed first card followed by a valid
+            # one) must invalidate all cards for this exact team.
+            teams.pop(team, None)
+            continue
         teams[team] = players
-    report = {"season": int(year[1]), "teams": teams, "observed_at": datetime.now(timezone.utc).isoformat(),
-              "source": INACTIVES_URL, "source_sha256": hashlib.sha256(html.encode()).hexdigest()}
+    return {"season": int(year[1]), "teams": teams, "rejected_teams": rejected,
+            "observed_at": (observed_at or datetime.now(timezone.utc)).isoformat(),
+            "source": INACTIVES_URL, "source_sha256": hashlib.sha256(html.encode()).hexdigest()}
+
+
+def fetch_inactives(*, on_event=None):
+    html, status = read_public_html(INACTIVES_URL)
+    report = parse_inactives_html(html)
     if on_event:
-        on_event("rotowire_inactives_read", http_status=status, teams=sorted(teams))
+        on_event("rotowire_inactives_read", http_status=status, teams=sorted(report["teams"]),
+                 rejected_teams=report["rejected_teams"], source_sha256=report["source_sha256"])
     return report
