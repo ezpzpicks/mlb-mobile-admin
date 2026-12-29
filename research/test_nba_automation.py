@@ -16,7 +16,7 @@ from builders.nba_tracking import lock_prediction, result_observation, tracking_
 from scripts import run_nba_builder as runner
 from scripts import run_scheduled_builders as dispatch
 from shared import nba_tracking_storage as store
-from test_nba_live import NOW, fixture, live_package
+from test_nba_live import NOW, fixture, live_package, event_fixture, source
 from nba_market_fixtures import market_rows
 from builders.nba_market import apply_market
 
@@ -139,7 +139,7 @@ class ScheduledPersistenceTests(unittest.TestCase):
         self.stack.close()
         self.conn.close()
 
-    def run_at(self, now, *, final=False, bad_roster=False, missing_market=False, bad_injuries=False):
+    def run_at(self, now, *, final=False, bad_roster=False, missing_market=False, bad_injuries=False, partial_slate=False):
         self.database_now = now
         bundle, inputs, injury = fixture(now)
         game = inputs["game"]
@@ -149,7 +149,15 @@ class ScheduledPersistenceTests(unittest.TestCase):
             game["away"]["score"], game["home"]["score"] = 110, 115
         with ExitStack() as stack:
             stack.enter_context(patch.object(runner, "clock", return_value=now))
-            stack.enter_context(patch.object(runner, "fetch_slate", return_value={"games":[game], "excluded":[]}))
+            if partial_slate:
+                event=event_fixture(now=now)
+                event["date"]=event["competitions"][0]["date"]=self.tipoff.isoformat()
+                duplicate={**event,"id":"987654"}
+                malformed={"id":"987654","competitions":None}
+                stack.enter_context(patch("builders.nba_live.source_get",
+                    return_value=({"events":[event,duplicate,malformed,None]},source(now))))
+            else:
+                stack.enter_context(patch.object(runner, "fetch_slate", return_value={"games":[game], "excluded":[]}))
             inputs_call = stack.enter_context(patch.object(runner, "fetch_matchup_inputs", return_value=inputs,
                 side_effect=InputError("synthetic roster failure") if bad_roster else None))
             injuries_call = stack.enter_context(patch.object(runner, "fetch_espn_injuries", return_value=injury,
@@ -166,6 +174,12 @@ class ScheduledPersistenceTests(unittest.TestCase):
             stack.enter_context(patch("pathlib.Path.read_text", fixture_read))
             result = runner.run(self.args)
         return result, inputs_call.call_count, injuries_call.call_count, game_call.call_count
+
+    def test_partial_scoreboard_preserves_actual_runner_save_and_quarantines_bad_duplicate(self):
+        self.assertEqual(self.run_at(self.now,partial_slate=True)[:3], (0,1,1), self.events)
+        self.assertEqual(len(store.load_ledger()[0]),1)
+        self.assertEqual([d["game_id"] for name,d in self.events if name=="built"], ["123456"])
+        self.assertEqual([d["game_id"] for name,d in self.events if name=="skipped"], ["987654","987654",""])
 
     def test_first_and_pregame_locks_persist_once_and_repeat_ticks_fetch_no_rosters_or_injuries(self):
         self.assertEqual(self.run_at(self.now)[:3], (0, 1, 1))

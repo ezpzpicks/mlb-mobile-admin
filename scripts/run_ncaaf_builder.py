@@ -156,7 +156,7 @@ def run(args):
             emit("schedule_unavailable", category="official_date_unavailable", date=day, error=type(exc).__name__)
             return 1
         schedule, issues = resolve_builder_schedule(stored, official, day, now)
-        posted_ids = {str(event.get("id", "")) for event in official}
+        posted_ids = {str(event.get("id", "")) for event in official if isinstance(event, dict)}
         for row in stored:
             if str(row.get("Game Date", "")) == day and str(row.get("Game ID", "")) not in posted_ids:
                 emit("schedule_resolution", category="not_on_official_date", **candidate(row))

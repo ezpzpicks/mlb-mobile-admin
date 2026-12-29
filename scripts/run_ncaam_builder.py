@@ -55,43 +55,52 @@ def get(url, *, with_observation=False, timeout=20):
         return (text, response_observed_at(response.headers, datetime.now(timezone.utc))) if with_observation else text
 
 
-def parse_slate(payload, day):
+def parse_slate(payload, day, *, on_event=lambda *a, **kw: None):
+    from collections import Counter
     if not isinstance(payload.get("events"), list):
         raise ValueError("ESPN NCAAM schedule is missing events.")
-    games = []
+    games, rejected = [], []
+    raw_ids = Counter(str(event.get("id", "")) for event in payload["events"] if isinstance(event, dict))
     for event in payload["events"]:
-        if event.get("season", {}).get("type") not in (2, 3):
-            continue
-        competitions = event.get("competitions", [])
-        if len(competitions) != 1:
-            raise ValueError("Ambiguous college basketball competition.")
-        comp = competitions[0]
-        tipoff = timestamp(comp.get("date") or event.get("date"))
-        if str(tipoff.astimezone(ET).date()) != day:
-            continue
-        people = comp.get("competitors", [])
-        if len(people) != 2 or {p.get("homeAway") for p in people} != {"away", "home"}:
-            raise ValueError("Missing college basketball teams.")
-        sides = {p["homeAway"]: p["team"] for p in people}
-        status = comp.get("status", event.get("status", {})).get("type", {})
-        valid_time = comp.get("timeValid") is True or event.get("timeValid") is True
-        game = {"game_id": str(event["id"]), "tipoff": tipoff.isoformat(), "date": day,
-                "season": int(event["season"]["year"]), "neutral_site": comp.get("neutralSite"),
-                "status": status.get("name") if valid_time else "UNKNOWN_TIME"}
-        for side, team in sides.items():
-            game[side] = team["displayName"]
-            game[side + "_id"] = str(team["id"])
-            game[side + "_aliases"] = list(dict.fromkeys([*(str(team[k]) for k in ("displayName", "shortDisplayName", "location", "abbreviation") if team.get(k)),
-                                                        *division_one_aliases(team['id'], game['season'])]))
-        if not game["game_id"].isdigit() or game["away_id"] == game["home_id"]:
-            raise ValueError("Invalid college basketball game identity.")
-        if not division_one_matchup(game["away_id"], game["home_id"], game["season"]):
-            continue
-        games.append(game)
-    if len({g["game_id"] for g in games}) != len(games):
-        raise ValueError("Duplicate college basketball games.")
+        event_id = str(event.get("id", "")) if isinstance(event, dict) else ""
+        try:
+            if event_id and raw_ids[event_id] > 1:
+                raise ValueError("Duplicate college basketball games.")
+            if event.get("season", {}).get("type") not in (2, 3):
+                continue
+            competitions = event.get("competitions", [])
+            if len(competitions) != 1:
+                raise ValueError("Ambiguous college basketball competition.")
+            comp = competitions[0]
+            tipoff = timestamp(comp.get("date") or event.get("date"))
+            if str(tipoff.astimezone(ET).date()) != day:
+                continue
+            people = comp.get("competitors", [])
+            if len(people) != 2 or {p.get("homeAway") for p in people} != {"away", "home"}:
+                raise ValueError("Missing college basketball teams.")
+            sides = {p["homeAway"]: p["team"] for p in people}
+            status = comp.get("status", event.get("status", {})).get("type", {})
+            valid_time = comp.get("timeValid") is True or event.get("timeValid") is True
+            game = {"game_id": str(event["id"]), "tipoff": tipoff.isoformat(), "date": day,
+                    "season": int(event["season"]["year"]), "neutral_site": comp.get("neutralSite"),
+                    "status": status.get("name") if valid_time else "UNKNOWN_TIME"}
+            for side, team in sides.items():
+                game[side] = team["displayName"]
+                game[side + "_id"] = str(team["id"])
+                game[side + "_aliases"] = list(dict.fromkeys([*(str(team[k]) for k in ("displayName", "shortDisplayName", "location", "abbreviation") if team.get(k)),
+                                                            *division_one_aliases(team['id'], game['season'])]))
+            if not game["game_id"].isdigit() or game["away_id"] == game["home_id"]:
+                raise ValueError("Invalid college basketball game identity.")
+            if not division_one_matchup(game["away_id"], game["home_id"], game["season"]):
+                continue
+            games.append(game)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            rejected.append(event_id)
+            on_event("schedule_fixture_rejected", game_id=event_id, reason=str(exc))
+    # Preserve a failed run when there is no trusted fixture to process.
+    if rejected and not games:
+        raise ValueError("ESPN NCAAM schedule has no valid fixtures after event rejection.")
     return sorted(games, key=lambda g: g["tipoff"])
-
 
 def bind_market(game, markets):
     matches = []
@@ -295,7 +304,7 @@ def run(args):
     model_version = REVISED_MODEL_VERSION if day >= ACTIVE_FROM else MODEL_VERSION
     source, observed_at = get(f"https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates={day.replace('-', '')}&groups=50&limit=1000", with_observation=True)
     payload = json.loads(source)
-    slate = parse_slate(payload, day)
+    slate = parse_slate(payload, day, on_event=emit)
     existing = store.rows(db, store.FORECASTS, day)
     history = [json.loads(row['Details JSON']) for row in existing]
     keys = {row['recordId'] for row in history}

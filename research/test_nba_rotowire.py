@@ -78,6 +78,18 @@ class RotowireHtmlTests(unittest.TestCase):
         for text in ('<html>Sign in</html>', html.replace('page-title__secondary', 'changed'), html.replace('data-lnum="1"', 'data-other="1"')):
             with self.subTest(text=text[:40]), self.assertRaises(InputError): parse_rotowire_html(text, fetched_at=NOW)
 
+    def test_malformed_duplicate_card_rejects_entire_exact_pair_in_both_orders(self):
+        _, inputs, _ = inputs_fixture()
+        html=html_fixture(inputs)
+        prefix, markup=html.split('<div class="lineups">',1)
+        card=markup[:-len("</div>")]
+        other=card.replace('>DEN<','>ATL<').replace('>OKC<','>BOS<').replace('data-lnum="1"','data-lnum="2"')
+        bad=card.replace('data-lnum="1"','data-lnum="3"').replace('>Ques<','>Out<')
+        for cards in ([card,bad,other],[bad,card,other]):
+            report=parse_rotowire_html(prefix+'<div class="lineups">'+''.join(cards)+'</div>',fetched_at=NOW)
+            self.assertEqual([(g["away"]["abbr"],g["home"]["abbr"]) for g in report["games"]],[("ATL","BOS")])
+            self.assertTrue(any("duplicated" in r["reason"] for r in report["rejected"]))
+
     def test_malformed_players_unknown_statuses_and_conflicting_starters_reject_the_matchup(self):
         _, inputs, _ = inputs_fixture()
         original = html_fixture(inputs)

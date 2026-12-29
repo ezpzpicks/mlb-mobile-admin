@@ -82,8 +82,9 @@ def normalize_game(row):
     return game
 
 
-def espn_pregame_fixtures(day, *, get=None):
-    """Return exact same-Eastern-date NFL fixtures, never inferred schedule rows."""
+def espn_pregame_fixtures(day, *, get=None, on_event=lambda *a, **kw: None):
+    """Return exact same-Eastern-date NFL fixtures, quarantining only bad events."""
+    from collections import Counter
     get = get or requests.get
     try:
         resp = get("https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard",
@@ -93,35 +94,45 @@ def espn_pregame_fixtures(day, *, get=None):
         events = payload["events"]
         if not isinstance(events, list):
             raise ValueError("Invalid scoreboard events")
-        fixtures = []
-        for event in events:
+    except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
+        raise SourceError(f"NFL dated scoreboard unavailable or invalid: {exc}") from exc
+    fixtures = []
+    raw_ids = Counter(str(event.get("id", "")) for event in events if isinstance(event, dict))
+    pairs = Counter()
+    for event in events:
+        event_id = str(event.get("id", "")) if isinstance(event, dict) else ""
+        try:
             status = event["status"]["type"]
             if status["state"] != "pre" or status.get("completed"):
                 continue
-            kickoff = timestamp(event["date"])
-            if kickoff is None:
-                raise ValueError("Missing kickoff")
-            if str(kickoff.astimezone(ET).date()) != day:
+            kickoff = timestamp(event.get("date"))
+            if kickoff is not None and str(kickoff.astimezone(ET).date()) != day:
                 continue
             competition, = event["competitions"]
             teams = competition["competitors"]
             away, = [team_key(t["team"]["abbreviation"]) for t in teams if t["homeAway"] == "away"]
             home, = [team_key(t["team"]["abbreviation"]) for t in teams if t["homeAway"] == "home"]
+            # A pregame card with the same exact teams but a missing clock
+            # must still quarantine that pair, not only duplicate valid rows.
+            pairs[(away, home)] += 1
+            if kickoff is None:
+                raise ValueError("Missing kickoff")
             season = int(event["season"]["year"])
             week = int((event.get("week") or payload["week"])["number"])
-            event_id = str(event["id"])
             if away == home or not event_id.isdigit() or len(teams) != 2:
                 raise ValueError("Invalid fixture identity")
             fixtures.append({"event_id": event_id, "away": away, "home": home,
                              "kickoff": kickoff, "season": season, "week": week,
                              "regular": int(event["season"]["type"]) == 2})
-        ids = [f["event_id"] for f in fixtures]
-        pairs = [(f["away"], f["home"]) for f in fixtures]
-        if len(ids) != len(set(ids)) or len(pairs) != len(set(pairs)):
-            raise ValueError("Duplicate scoreboard fixtures")
-        return fixtures
-    except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
-        raise SourceError(f"NFL dated scoreboard unavailable or invalid: {exc}") from exc
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            on_event("schedule_fixture_rejected", event_id=event_id, reason=str(exc))
+    result = []
+    for fixture in fixtures:
+        if raw_ids[fixture["event_id"]] != 1 or pairs[(fixture["away"], fixture["home"])] != 1:
+            on_event("schedule_fixture_rejected", event_id=fixture["event_id"], reason="Duplicate scoreboard fixture identity")
+        else:
+            result.append(fixture)
+    return result
 
 
 def resolve_date_schedule(day, saved_rows, live_schedule, *, on_event=lambda *a, **kw: None, get=None):
@@ -143,7 +154,7 @@ def resolve_date_schedule(day, saved_rows, live_schedule, *, on_event=lambda *a,
 
     saved = normalized(saved_rows)
     try:
-        fixtures = espn_pregame_fixtures(day, get=get)
+        fixtures = espn_pregame_fixtures(day, get=get, on_event=on_event)
     except SourceError as exc:
         # Preserve the existing saved-only path for transient ESPN failure.
         # Newly discovered rows are not admitted without a genuine scoreboard.

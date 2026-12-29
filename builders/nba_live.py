@@ -124,14 +124,17 @@ def fetch_slate(day: str) -> dict:
     payload, source = source_get(f"scoreboard?dates={day:%Y%m%d}&limit=1000")
     if not isinstance(payload.get("events"), list):
         raise InputError("ESPN did not return an NBA slate.")
+    from collections import Counter
     games, excluded = [], []
+    raw_ids = Counter(str(event.get("id", "")) for event in payload["events"] if isinstance(event, dict))
     for event in payload["events"]:
+        game_id = str(event.get("id", "")) if isinstance(event, dict) else ""
         try:
+            if game_id and raw_ids[game_id] > 1:
+                raise InputError("ESPN NBA slate has duplicate game IDs.")
             games.append(normalize_game(event, source))
         except InputError as exc:
-            excluded.append({"game_id": str(event.get("id", "")), "reason": str(exc)})
-    if len({g["game_id"] for g in games}) != len(games):
-        raise InputError("ESPN NBA slate has duplicate game IDs.")
+            excluded.append({"game_id": game_id, "reason": str(exc)})
     return {"date": str(day), "source": source, "games": games, "excluded": excluded}
 
 

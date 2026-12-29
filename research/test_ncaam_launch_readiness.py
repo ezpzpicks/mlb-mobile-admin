@@ -41,7 +41,12 @@ def test_default_builder_saves_all_119_games_and_repeat_is_idempotent(monkeypatc
     for i in range(119):
         event=deepcopy(SOURCE['events'][0]);event['id']=str(900000000+i)
         payload['events'].append(event)
+    # Neither a corrupted unrelated row nor a malformed duplicate may block
+    # the remaining physical event IDs, including the ESPN lines fallback.
+    duplicate=deepcopy(SOURCE['events'][0]);duplicate['id']='999000001'
+    payload['events'] += [duplicate, {'id':duplicate['id'],'competitions':None}, None]
     games=runner.parse_slate(payload,'2026-11-01')
+    assert len(games)==119 and duplicate['id'] not in {game['game_id'] for game in games}
     bundle={'season':2027,'observed_at':NOW.isoformat(),'source':'Synthetic Torvik fixture','source_url':'https://barttorvik.com/2027_team_results.csv',
             'league_efficiency':105,'teams':complete_population({team_key(game[side]):{'team':game[side],'offense':110,'defense':100,'tempo':68}
                                            for game in games for side in ['away','home']})}

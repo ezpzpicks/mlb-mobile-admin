@@ -114,3 +114,17 @@ def test_off_date_utc_midnight_and_duplicate_fixtures_are_guarded():
     # Empty authoritative schedule does not resurrect a stale stored fixture.
     assert resolve_date_schedule(DAY, [CIN_NATIVE], lambda _: [], get=get_for()) == []
     assert resolve_date_schedule(DAY, [], lambda _: [CIN_NATIVE], get=get_for(CIN, CIN)) == []
+
+def test_malformed_duplicate_keeps_other_exact_fixture_and_does_not_fallback_saved():
+    logs = []
+    malformed = {"id": CIN["id"], "date": CIN["date"], "status": None}
+    result = resolve_date_schedule(DAY, [CIN_NATIVE, WAS_NATIVE], lambda _: [CIN_NATIVE, WAS_NATIVE],
+        get=get_for(CIN, malformed, None, WAS), on_event=lambda event, **details: logs.append((event, details)))
+    assert [(g["Game ID"], g["ESPN Game ID"]) for g in result] == [("2026_16_WAS_MIN", "401873147")]
+    assert any(event=="schedule_fixture_rejected" and details["event_id"]==CIN["id"] for event,details in logs)
+    assert not any(event=="schedule_discovery_unavailable" for event,_ in logs)
+    # A duplicate with another ID but the same verified ordered pair is also excluded.
+    assert [g["event_id"] for g in espn_pregame_fixtures(DAY, get=get_for(
+        CIN, {**CIN, "id":"401999999"}, WAS))] == [WAS["id"]]
+    assert [g["event_id"] for g in espn_pregame_fixtures(DAY, get=get_for(
+        CIN, {**CIN, "id":"401999999", "date":None}, WAS))] == [WAS["id"]]

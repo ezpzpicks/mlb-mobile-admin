@@ -91,7 +91,7 @@ def parse_espn_ncaam_lines(payload, games, now, observed_at):
         if game["status"] != "STATUS_SCHEDULED" or timestamp(game["tipoff"]) <= now:
             continue
         try:
-            matching = [e for e in events if str(e.get("id")) == game["game_id"]]
+            matching = [e for e in events if isinstance(e, dict) and str(e.get("id")) == game["game_id"]]
             if len(matching) != 1 or len(matching[0].get("competitions", [])) != 1:
                 raise ValueError("ESPN market event identity is ambiguous.")
             comp = matching[0]["competitions"][0]

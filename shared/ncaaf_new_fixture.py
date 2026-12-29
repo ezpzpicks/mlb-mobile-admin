@@ -186,14 +186,19 @@ def resolve_builder_schedule(stored, official, day, now, get_team=fetch_team_sch
     by_id = defaultdict(list)
     active_pairs = defaultdict(set)
     for event in official:
+        if not isinstance(event, dict):
+            continue  # already reported by resolve_schedule
         event_id = str(event.get("id", ""))
         by_id[event_id].append(event)
-        for comp in event.get("competitions", []):
-            if comp.get("status", {}).get("type", {}).get("state") == "pre":
-                try:
+        comps = event.get("competitions")
+        if not isinstance(comps, list):
+            continue
+        for comp in comps:
+            try:
+                if comp.get("status", {}).get("type", {}).get("state") == "pre":
                     active_pairs[tuple(team_key(name) for _, name in ordered_teams(comp))].add(event_id)
-                except (KeyError, TypeError, ValueError, AttributeError):
-                    continue
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
     missing_ids = {i["id"] for i in issues if i["category"] == "missing_cached_event_id"}
     ambiguous = {event_id for ids in active_pairs.values() if len(ids) > 1 and ids & missing_ids for event_id in ids}
     if ambiguous:
