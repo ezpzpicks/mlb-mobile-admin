@@ -367,6 +367,8 @@ def checked_depth(depth, game, inactives, now):
         raise SourceError("Refresh game-day inactives before the final NFL build.")
     output = depth.copy()
     for team in (game["Away Team"], game["Home Team"]):
+        if team in inactives.get("rejected_teams", {}):
+            raise SourceError(f"Invalid RotoWire inactive list for {team}: {inactives['rejected_teams'][team]}.")
         if team not in inactives["teams"]:
             raise SourceError(f"Waiting for {team}'s published game-day inactive list.")
         inactive = {name_key(p) for p in inactives["teams"][team]}
