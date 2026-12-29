@@ -55,43 +55,52 @@ def get(url, *, with_observation=False, timeout=20):
         return (text, response_observed_at(response.headers, datetime.now(timezone.utc))) if with_observation else text
 
 
-def parse_slate(payload, day):
+def parse_slate(payload, day, *, on_event=lambda *a, **kw: None):
+    from collections import Counter
     if not isinstance(payload.get("events"), list):
         raise ValueError("ESPN NCAAM schedule is missing events.")
-    games = []
+    games, rejected = [], []
+    raw_ids = Counter(str(event.get("id", "")) for event in payload["events"] if isinstance(event, dict))
     for event in payload["events"]:
-        if event.get("season", {}).get("type") not in (2, 3):
-            continue
-        competitions = event.get("competitions", [])
-        if len(competitions) != 1:
-            raise ValueError("Ambiguous college basketball competition.")
-        comp = competitions[0]
-        tipoff = timestamp(comp.get("date") or event.get("date"))
-        if str(tipoff.astimezone(ET).date()) != day:
-            continue
-        people = comp.get("competitors", [])
-        if len(people) != 2 or {p.get("homeAway") for p in people} != {"away", "home"}:
-            raise ValueError("Missing college basketball teams.")
-        sides = {p["homeAway"]: p["team"] for p in people}
-        status = comp.get("status", event.get("status", {})).get("type", {})
-        valid_time = comp.get("timeValid") is True or event.get("timeValid") is True
-        game = {"game_id": str(event["id"]), "tipoff": tipoff.isoformat(), "date": day,
-                "season": int(event["season"]["year"]), "neutral_site": comp.get("neutralSite"),
-                "status": status.get("name") if valid_time else "UNKNOWN_TIME"}
-        for side, team in sides.items():
-            game[side] = team["displayName"]
-            game[side + "_id"] = str(team["id"])
-            game[side + "_aliases"] = list(dict.fromkeys([*(str(team[k]) for k in ("displayName", "shortDisplayName", "location", "abbreviation") if team.get(k)),
-                                                        *division_one_aliases(team['id'], game['season'])]))
-        if not game["game_id"].isdigit() or game["away_id"] == game["home_id"]:
-            raise ValueError("Invalid college basketball game identity.")
-        if not division_one_matchup(game["away_id"], game["home_id"], game["season"]):
-            continue
-        games.append(game)
-    if len({g["game_id"] for g in games}) != len(games):
-        raise ValueError("Duplicate college basketball games.")
+        event_id = str(event.get("id", "")) if isinstance(event, dict) else ""
+        try:
+            if event_id and raw_ids[event_id] > 1:
+                raise ValueError("Duplicate college basketball games.")
+            if event.get("season", {}).get("type") not in (2, 3):
+                continue
+            competitions = event.get("competitions", [])
+            if len(competitions) != 1:
+                raise ValueError("Ambiguous college basketball competition.")
+            comp = competitions[0]
+            tipoff = timestamp(comp.get("date") or event.get("date"))
+            if str(tipoff.astimezone(ET).date()) != day:
+                continue
+            people = comp.get("competitors", [])
+            if len(people) != 2 or {p.get("homeAway") for p in people} != {"away", "home"}:
+                raise ValueError("Missing college basketball teams.")
+            sides = {p["homeAway"]: p["team"] for p in people}
+            status = comp.get("status", event.get("status", {})).get("type", {})
+            valid_time = comp.get("timeValid") is True or event.get("timeValid") is True
+            game = {"game_id": str(event["id"]), "tipoff": tipoff.isoformat(), "date": day,
+                    "season": int(event["season"]["year"]), "neutral_site": comp.get("neutralSite"),
+                    "status": status.get("name") if valid_time else "UNKNOWN_TIME"}
+            for side, team in sides.items():
+                game[side] = team["displayName"]
+                game[side + "_id"] = str(team["id"])
+                game[side + "_aliases"] = list(dict.fromkeys([*(str(team[k]) for k in ("displayName", "shortDisplayName", "location", "abbreviation") if team.get(k)),
+                                                            *division_one_aliases(team['id'], game['season'])]))
+            if not game["game_id"].isdigit() or game["away_id"] == game["home_id"]:
+                raise ValueError("Invalid college basketball game identity.")
+            if not division_one_matchup(game["away_id"], game["home_id"], game["season"]):
+                continue
+            games.append(game)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            rejected.append(event_id)
+            on_event("schedule_fixture_rejected", game_id=event_id, reason=str(exc))
+    # Preserve a failed run when there is no trusted fixture to process.
+    if rejected and not games:
+        raise ValueError("ESPN NCAAM schedule has no valid fixtures after event rejection.")
     return sorted(games, key=lambda g: g["tipoff"])
-
 
 def bind_market(game, markets):
     matches = []
@@ -284,6 +293,38 @@ def load_lineups(db, slate, day, now, commit):
     return latest
 
 
+def forecast_history(rows, day):
+    """Quarantine a damaged forecast's exact game, never rebuild its identity.
+
+    These current-day rows serve only as per-game immutable revision history;
+    the prior settled team-response model uses a separate query.
+    """
+    history, blocked = [], set()
+    for row in rows:
+        key = str(row.get('Game Key', '')) if isinstance(row, dict) else ''
+        parts = key.split('|')
+        if len(parts) != 3 or parts[:2] != [day, 'ncaam'] or not parts[2].isdigit():
+            # No authoritative identity: cannot safely permit new saves.
+            raise ValueError('NCAAM saved forecast has no exact game key.')
+        gid = parts[2]
+        try:
+            doc = json.loads(row['Details JSON'])
+            if (not isinstance(doc, dict) or doc['gameId'] != gid or
+                not isinstance(doc['recordId'], str) or not isinstance(doc['modelVersion'], str) or
+                doc['phase'] not in {'early', 'pregame'} or not timestamp(doc['lockedAt']) or
+                not timestamp(doc['tipoff']) or timestamp(doc['lockedAt']) >= timestamp(doc['tipoff']) or
+                row.get('Date') != day or row.get('Market') != 'Forecast' or
+                row.get('Selection') != doc['recordId'] or
+                not (doc['recordId'] == f"{gid}|{doc['modelVersion']}|{doc['phase']}" or
+                     doc['recordId'].startswith(f"{gid}|{doc['modelVersion']}|{doc['phase']}|"))):
+                raise ValueError('Saved forecast identity or chronology mismatch.')
+            history.append(doc)
+        except (KeyError, ValueError, TypeError):
+            blocked.add(gid)
+            emit('forecast_history_rejected', game_id=gid, reason='invalid saved forecast; game quarantined')
+    return history, blocked
+
+
 def run(args):
     now = datetime.now(timezone.utc)
     if args.commit and os.getenv("NCAAM_AUTO_BUILDER_ENABLED", "").lower() not in {"1", "true", "yes"}:
@@ -295,12 +336,14 @@ def run(args):
     model_version = REVISED_MODEL_VERSION if day >= ACTIVE_FROM else MODEL_VERSION
     source, observed_at = get(f"https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates={day.replace('-', '')}&groups=50&limit=1000", with_observation=True)
     payload = json.loads(source)
-    slate = parse_slate(payload, day)
+    slate = parse_slate(payload, day, on_event=emit)
     existing = store.rows(db, store.FORECASTS, day)
-    history = [json.loads(row['Details JSON']) for row in existing]
+    history, blocked_history = forecast_history(existing, day)
     keys = {row['recordId'] for row in history}
     pending = []
     for game in slate:
+        if game["game_id"] in blocked_history:
+            continue
         lead = (timestamp(game["tipoff"]) - now).total_seconds() / 60
         if game["status"] != "STATUS_SCHEDULED" or lead < 10:
             continue
@@ -311,7 +354,7 @@ def run(args):
     emit("plan", date=day, pending=len(pending), existing=len(existing), limit=args.limit, model_version=model_version,
          mode="commit" if args.commit else "evaluate" if args.evaluate else "plan")
     if not pending or not (args.commit or args.evaluate):
-        return 0
+        return int(bool(blocked_history))
     from shared.ncaaf_auto_builder import eligible_markets
     emit("market_input_read_started", date=day)
     markets, rejected = eligible_markets(store.rows(db, "weekly_market_trends", day), now)
@@ -356,7 +399,7 @@ def run(args):
     modeled_slate = [game for game, _, _ in pending if game_markets[game['game_id']]]
     if not modeled_slate:
         for game, _, _ in pending: emit('waiting_for_market', game_id=game['game_id'], game=f"{game['away']} @ {game['home']}")
-        return 0
+        return int(bool(blocked_history))
     team_moments = None
     if model_version == REVISED_MODEL_VERSION:
         team_ids = {game[f'{side}_id'] for game in modeled_slate for side in ('away', 'home')}
@@ -376,7 +419,7 @@ def run(args):
     if player_inputs: player_inputs = indexed_player_bundle(player_inputs)
     lineups = load_lineups(db, modeled_slate, day, datetime.now(timezone.utc), args.commit)
     rosters = load_rosters(db, modeled_slate, lineups, season, datetime.now(timezone.utc), args.commit) if player_inputs else {}
-    failures = 0
+    failures = len(blocked_history)
     for game, phase, record_id in pending[:args.limit]:
         try:
             current = datetime.now(timezone.utc)

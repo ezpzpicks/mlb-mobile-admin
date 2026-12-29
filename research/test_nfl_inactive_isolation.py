@@ -129,3 +129,46 @@ def test_actual_runner_isolates_bad_card_without_rewriting_data(monkeypatch, cap
         assert failures == []
     assert not any(e["event"] == "failed" for e in events)
     saves.assert_not_called()
+
+def test_runner_does_not_revert_to_saved_slate_after_one_malformed_duplicate(monkeypatch, capsys):
+    from builders import nfl_automation as auto
+    from types import SimpleNamespace
+    games = [game("NYG", "DET"), game("ATL", "CAR")]
+    scheduled = []
+    for index, fixture in enumerate(games, start=1):
+        scheduled.append({"id":str(index), "date":fixture["Game Time"],
+            "season":{"year":fixture["Season"],"type":2},"week":{"number":fixture["Week"]},
+            "status":{"type":{"state":"pre","completed":False}},
+            "competitions":[{"competitors":[{"homeAway":"away","team":{"abbreviation":fixture["Away Team"]}},
+                                             {"homeAway":"home","team":{"abbreviation":fixture["Home Team"]}}]}]})
+    scheduled.extend([{"id":"2","status":None}, None])
+    get = lambda *a, **kw: SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"events":scheduled})
+    db = Mock()
+    db.original_pipeline = turso._pipeline
+    db.schedule.return_value = games
+    db.runs.return_value = {}
+    db.rows.return_value = []
+    db.usage.return_value = {}
+    monkeypatch.setenv("NFL_AUTO_DIAGNOSTIC_UNTIL", "")
+    monkeypatch.setattr(runner, "clock", lambda: NOW)
+    monkeypatch.setattr(turso, "is_turso_ready", lambda: True)
+    monkeypatch.setattr(runner, "NflDatabase", lambda _: db)
+    monkeypatch.setattr(runner, "resolve_date_schedule", lambda day, saved, live, **kw:
+        auto.resolve_date_schedule(day, saved, live, get=get, **kw))
+    monkeypatch.setattr(runner, "prepare_builder", lambda _: Mock(MODEL_VERSION="test"))
+    monkeypatch.setattr(runner, "game_market", lambda *a: object())
+    monkeypatch.setattr(runner, "fetch_props", lambda **kw: {})
+    report=rotowire.parse_inactives_html(page(card("NYG"),card("DET")),observed_at=NOW)
+    monkeypatch.setattr(runner, "fetch_inactives", lambda **kw: report)
+    monkeypatch.setattr(runner, "fetch_depth", lambda *a, **kw: (depth("NYG","DET"),NOW.isoformat()))
+    monkeypatch.setattr(runner, "weekly_inputs", lambda *a, **kw: {})
+    def compute(builder, fixture, market, weekly, all_depth, props, *, now, phase, depth_at, inactives):
+        assert fixture["ESPN Game ID"]=="1"
+        checked_depth(all_depth,fixture,inactives,now)
+        return {"input_hash":"fixture"}
+    monkeypatch.setattr(runner,"compute",compute)
+    assert runner.main(["--evaluate"])==0
+    events=[json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [e["game_id"] for e in events if e["event"]=="evaluated"]==["2026_16_NYG_DET"]
+    assert any(e["event"]=="schedule_fixture_rejected" and e["event_id"]=="2" for e in events)
+    assert not any(e["event"]=="schedule_discovery_unavailable" for e in events)

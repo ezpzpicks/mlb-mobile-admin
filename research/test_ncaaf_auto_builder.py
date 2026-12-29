@@ -506,3 +506,36 @@ def test_atomic_rematch_save_preserves_previous_manual_record_and_repeats(databa
         "SELECT game_key,payload_json FROM dataset_rows WHERE dataset='daily_slate' ORDER BY game_key"
     )] == [("401860924","401860924"), ("401860927","401860927")]
     assert json.loads(connection.execute("SELECT payload_json FROM dataset_rows WHERE game_key='401860924'").fetchone()[0]) == previous
+
+def test_malformed_event_copy_does_not_block_other_fixture_at_runner_entry(monkeypatch, capsys):
+    from scripts import run_ncaaf_builder as cron
+    f=flex_fixture()
+    dt=datetime.fromisoformat("2026-11-28T17:45:00+00:00")
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None): return dt
+    class ReadOnly:
+        def __init__(self,*_): pass
+        def rows(self,tab,*a,**kw):
+            return f["stored"] if tab=="schedule" else f["quotes"] if tab=="weekly_market_trends" else []
+        def query(self,sql):
+            assert sql.startswith("SELECT ")
+            return []
+        def usage(self): return {"rows_written":0}
+    valid=next(e for e in f["official"] if e["id"]=="401862837")
+    valid["competitions"][0]["status"]={"type":{"state":"pre","name":"STATUS_SCHEDULED","completed":False}}
+    # The unrelated malformed duplicate retains its exact ID, plus one row
+    # with no identity. Neither may prevent planning the verified FAU fixture.
+    f["official"] += [{"id":"401862839","competitions":[None]}, None]
+    monkeypatch.setattr(cron,"Database",ReadOnly)
+    monkeypatch.setattr(cron,"datetime",Clock)
+    monkeypatch.setattr(turso,"is_turso_ready",lambda:True)
+    monkeypatch.setattr(cron,"fetch_scoreboard",lambda _: f["official"])
+    monkeypatch.setattr(cron,"fetch_covers_markets",lambda *_: ([],[]))
+    assert cron.run(SimpleNamespace(commit=False,evaluate=False,limit=8))==0
+    events=[json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    plans=next(e["games"] for e in events if e["event"]=="plan")
+    assert [g["schedule"]["id"] for g in plans]==["401862837"]
+    assert any(e["event"]=="schedule_resolution" and e["id"]=="401862839"
+               and e["category"]=="conflicting_event_copies" for e in events)
+    assert any(e["event"]=="schedule_resolution" and e["category"]=="malformed_event" for e in events)

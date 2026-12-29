@@ -75,6 +75,16 @@ def box_fixture(event, *, overtime=False):
 
 
 class LiveSourceTests(unittest.TestCase):
+    def test_scoreboard_quarantines_only_duplicate_ids_even_when_one_copy_is_malformed(self):
+        from builders.nba_live import fetch_slate
+        valid=event_fixture()
+        other={**event_fixture(),"id":"987654"}
+        malformed={"id":other["id"],"competitions":None}
+        with patch("builders.nba_live.source_get",return_value=({"events":[valid,other,malformed,None]},source())):
+            result=fetch_slate("2026-10-22")
+        self.assertEqual([g["game_id"] for g in result["games"]],["123456"])
+        self.assertEqual([e["game_id"] for e in result["excluded"]],["987654","987654",""])
+        self.assertIn("duplicate",result["excluded"][0]["reason"])
     def test_final_summary_can_derive_period_from_reconciled_linescores(self):
         e = event_fixture(final=True)
         e.pop("date")  # Summary header has competition.date only.

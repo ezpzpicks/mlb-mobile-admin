@@ -78,15 +78,27 @@ def parse_rotowire_html(html: str, *, fetched_at, source_url=URL) -> dict:
     games, rejected, seen = [], [], set()
     for card in cards:
         try:
-            clock = _one(card, ".lineup__time").get_text(" ", strip=True)
-            tipoff = datetime.strptime(f"{day} {clock}", "%Y-%m-%d %I:%M %p ET").replace(tzinfo=ET)
-            game = {"tipoff": tipoff.astimezone(timezone.utc).isoformat()}
-            used_players = set()
-            for side, css in (("away", "is-visit"), ("home", "is-home")):
+            sides = (("away", "is-visit"), ("home", "is-home"))
+            abbreviations = {}
+            for side, css in sides:
                 abbr = _one(card, f".lineup__team.{css} .lineup__abbr").get_text(strip=True)
                 abbr = ALIASES.get(abbr, abbr)
                 if abbr not in TEAMS:
                     raise InputError("RotoWire team abbreviation is unsupported.")
+                abbreviations[side] = abbr
+            # Identify duplicates before validating clock/players; a malformed
+            # exact matchup copy must invalidate an earlier valid copy too.
+            key = (abbreviations["away"], abbreviations["home"])
+            if key[0] == key[1] or key in seen:
+                games = [g for g in games if (g["away"]["abbr"], g["home"]["abbr"]) != key]
+                raise InputError("RotoWire matchup is duplicated or ambiguous.")
+            seen.add(key)
+            clock = _one(card, ".lineup__time").get_text(" ", strip=True)
+            tipoff = datetime.strptime(f"{day} {clock}", "%Y-%m-%d %I:%M %p ET").replace(tzinfo=ET)
+            game = {"tipoff": tipoff.astimezone(timezone.utc).isoformat()}
+            used_players = set()
+            for side, css in sides:
+                abbr = abbreviations[side]
                 listing = _one(card, f"ul.lineup__list.{css}")
                 status = _one(listing, ".lineup__status")
                 text, classes = status.get_text(" ", strip=True), status.get("class", [])
@@ -130,11 +142,6 @@ def parse_rotowire_html(html: str, *, fetched_at, source_url=URL) -> dict:
                 used_players.update(players)
                 game[side] = {"team": TEAMS[abbr], "abbr": abbr, "confirmed": confirmed,
                               "starters": starters, "players": list(players.values())}
-            key = (game["away"]["abbr"], game["home"]["abbr"])
-            if key[0] == key[1] or key in seen:
-                games = [g for g in games if (g["away"]["abbr"], g["home"]["abbr"]) != key]
-                raise InputError("RotoWire matchup is duplicated or ambiguous.")
-            seen.add(key)
             games.append(game)
         except (InputError, ValueError) as exc:
             rejected.append({"card": card.get("data-lnum"), "reason": str(exc)})
