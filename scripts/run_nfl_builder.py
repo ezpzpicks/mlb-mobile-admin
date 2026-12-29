@@ -30,7 +30,11 @@ def clock():
     return datetime.now(timezone.utc)
 
 
+from shared import game_recovery as recovery
+
+
 def emit(event, **details):
+    recovery.capture("NFL", event, details)
     print(json.dumps({"sport": "NFL", "event": event, **details}, default=str), flush=True)
 
 
@@ -145,6 +149,7 @@ def run(args):
         else:
             games = [game for game in current_schedule(str(local.date()))
                      if timestamp(game["Game Time"]) > now]
+        games = [g for g in games if recovery.selected(args, g["Game ID"], g.get("ESPN Game ID"))]
         previous = db.runs(str(local.date()))
         previews = {}
         for row in db.rows("game_previews", str(local.date())):
@@ -158,7 +163,7 @@ def run(args):
             return 0
         if builder is None:
             builder = prepare_builder(db)
-        if args.commit:
+        if args.commit and not getattr(args, "game_id", None):
             emit("early_props_published", games=publish_saved_early_props(db, builder, games, previous, clock()))
             settle_recent(db, builder, now)
             from shared.nfl_research_storage import settle_recent as settle_research
@@ -176,7 +181,7 @@ def run(args):
                     market_rows[game["Date"]] = db.rows("weekly_market_trends", game["Date"])
                 ready.append((game, phase, game_market(market_rows[game["Date"]], game, clock())))
             except SourceError as exc:
-                emit("waiting_for_market", game_id=game["Game ID"], reason=str(exc))
+                emit("waiting_for_market", game_id=game["Game ID"], event_id=game.get("ESPN Game ID"), kickoff=game["Game Time"], phase=phase, reason=str(exc))
         if not ready:
             emit("no_complete_markets")
             return 1 if args.next_game else 0
@@ -201,7 +206,7 @@ def run(args):
                     if fingerprint == baseline["input_hash"]:
                         result = {"input_hash": fingerprint, "unchanged": True, "provenance": {"checked_at": clock().isoformat(), "props_observed_at": props["observed_at"]}}
                         saved = save_run(db, builder, result, game, phase, clock()) if args.commit else False
-                        emit("late_inputs_unchanged", game_id=game["Game ID"], saved=saved, model_recomputed=False)
+                        emit("late_inputs_unchanged", game_id=game["Game ID"], event_id=game.get("ESPN Game ID"), saved=saved, model_recomputed=False)
                         continue
                 key = game["Season"], game["Week"]
                 builder._AUTO_THROUGH_WEEK = game["Week"] - 1
@@ -218,13 +223,13 @@ def run(args):
                 if not same_scheduled_game(game, check) or timestamp(check["Game Time"]) <= clock():
                     raise SourceError("NFL kickoff changed or elapsed while preparing the forecast.")
                 saved = save_run(db, builder, result, game, phase, clock()) if args.commit else False
-                emit("evaluated", game_id=game["Game ID"], phase=phase, saved=saved, changed=changed,
+                emit("evaluated", game_id=game["Game ID"], event_id=game.get("ESPN Game ID"), phase=phase, saved=saved, changed=changed,
                      props=len(result.get("props", [])), tracked_props=len(result.get("prop_tracker", [])),
                      model_version=builder.MODEL_VERSION, public_lock=phase == "pregame" and saved,
                      projected_away=result.get("slate", {}).get("Projected Away"), projected_home=result.get("slate", {}).get("Projected Home"))
             except Exception as exc:
                 failures += 1
-                emit("game_failed", game_id=game["Game ID"], phase=phase, error=f"{type(exc).__name__}: {exc}")
+                emit("game_failed", game_id=game["Game ID"], event_id=game.get("ESPN Game ID"), kickoff=game["Game Time"], phase=phase, error=f"{type(exc).__name__}: {exc}")
         emit("diagnostic_finished" if diagnostic else "finished", failures=failures, forecast_writes_allowed=args.commit)
         return int(failures > 0)
     finally:
@@ -239,6 +244,7 @@ def main(argv=None):
     group.add_argument("--commit", action="store_true")
     parser.add_argument("--next-game", action="store_true")
     parser.add_argument("--limit", type=int, default=16)
+    recovery.add_argument(parser)
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= 16:
         parser.error("--limit must be 1–16")

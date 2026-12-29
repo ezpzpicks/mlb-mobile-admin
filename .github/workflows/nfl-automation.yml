@@ -8,6 +8,7 @@ on:
       - 'shared/cfb_auto_persistence.py'
       - 'scripts/run_nfl_builder.py'
       - 'scripts/run_scheduled_builders.py'
+      - 'shared/game_recovery.py'
       - 'scripts/run_ncaaf_builder.py'
       - 'app_mobile_admin.py'
       - 'research/test_nfl_*.py'
@@ -21,6 +22,7 @@ on:
       - 'shared/cfb_auto_persistence.py'
       - 'scripts/run_nfl_builder.py'
       - 'scripts/run_scheduled_builders.py'
+      - 'shared/game_recovery.py'
       - 'research/test_nfl_*.py'
       - '.github/workflows/nfl-automation.yml'
 permissions:

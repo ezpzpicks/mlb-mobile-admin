@@ -67,6 +67,12 @@ def test_default_builder_saves_all_119_games_and_repeat_is_idempotent(monkeypatc
     monkeypatch.setattr(runner.store,'rows',lambda _db,dataset,_day:saved if dataset==runner.store.FORECASTS else [])
     annotations=atomic_grade_storage(monkeypatch,runner,saved,Clock)
     monkeypatch.setenv('NCAAM_AUTO_BUILDER_ENABLED','1')
+    # Recovery uses the same real save path but never builds other IDs.
+    target=games[1]['game_id']
+    assert runner.main(['--commit','--game-id',target])==0
+    assert len(saved)==2 and json.loads(saved[1]['Details JSON'])['gameId']==target
+    assert len(annotations)==2
+    assert runner.main(['--commit','--game-id',target])==0 and len(saved)==2
     assert runner.main(['--commit'])==1
     assert len(saved)==119
     assert saved[0] is corrupt

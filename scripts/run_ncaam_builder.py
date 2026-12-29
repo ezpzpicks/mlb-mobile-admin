@@ -42,7 +42,11 @@ ET = ZoneInfo("America/New_York")
 MAX_SLATE_GAMES = 200
 
 
+from shared import game_recovery as recovery
+
+
 def emit(event, **details):
+    recovery.capture("NCAAM", event, details)
     print(json.dumps({"sport": "NCAAM", "event": event, **details}, default=str), flush=True)
 
 
@@ -337,8 +341,10 @@ def run(args):
     source, observed_at = get(f"https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates={day.replace('-', '')}&groups=50&limit=1000", with_observation=True)
     payload = json.loads(source)
     slate = parse_slate(payload, day, on_event=emit)
+    slate = [g for g in slate if recovery.selected(args, g["game_id"])]
     existing = store.rows(db, store.FORECASTS, day)
     history, blocked_history = forecast_history(existing, day)
+    blocked_history = {gid for gid in blocked_history if recovery.selected(args, gid)}
     keys = {row['recordId'] for row in history}
     pending = []
     for game in slate:
@@ -351,6 +357,8 @@ def run(args):
         record_id = f"{game['game_id']}|{model_version}|{phase}"
         if record_id not in keys:
             pending.append((game, phase, record_id))
+        elif getattr(args, "game_id", None):
+            emit("already_saved", game_id=game["game_id"], phase=phase, tipoff=game["tipoff"])
     emit("plan", date=day, pending=len(pending), existing=len(existing), limit=args.limit, model_version=model_version,
          mode="commit" if args.commit else "evaluate" if args.evaluate else "plan")
     if not pending or not (args.commit or args.evaluate):
@@ -398,7 +406,7 @@ def run(args):
                     for game, _, _ in pending for gid in [game['game_id']]}
     modeled_slate = [game for game, _, _ in pending if game_markets[game['game_id']]]
     if not modeled_slate:
-        for game, _, _ in pending: emit('waiting_for_market', game_id=game['game_id'], game=f"{game['away']} @ {game['home']}")
+        for game, _, _ in pending: emit('waiting_for_market', game_id=game['game_id'], tipoff=game['tipoff'], game=f"{game['away']} @ {game['home']}")
         return int(bool(blocked_history))
     team_moments = None
     if model_version == REVISED_MODEL_VERSION:
@@ -425,7 +433,7 @@ def run(args):
             current = datetime.now(timezone.utc)
             market = game_markets[game['game_id']]
             if not market:
-                emit("waiting_for_market", game_id=game["game_id"], game=f"{game['away']} @ {game['home']}")
+                emit("waiting_for_market", game_id=game["game_id"], tipoff=game["tipoff"], phase=phase, game=f"{game['away']} @ {game['home']}")
                 continue
             if timestamp(game["tipoff"]) - current < timedelta(minutes=10):
                 continue
@@ -495,13 +503,13 @@ def run(args):
                     matchup_grade = capture_grade(forecast, [matchup_benchmark], matchup_references, policy=matchup_policy)
                 except Exception as exc:
                     matchup_grade = unavailable_grade(forecast, exc, matchup_policy)
-                    emit('matchup_grade_unavailable', game_id=game['game_id'], error=str(exc))
+                    emit('matchup_grade_unavailable', game_id=game['game_id'], tipoff=game['tipoff'], phase=phase, error=str(exc))
                 forecast['matchup_total'] = matchup_grade
                 try:
                     spread_grade = capture_spread_grade(forecast, [matchup_benchmark], policy=spread_policy)
                 except Exception as exc:
                     spread_grade = unavailable_spread_grade(forecast, exc, spread_policy)
-                    emit('spread_grade_unavailable', game_id=game['game_id'], error=str(exc))
+                    emit('spread_grade_unavailable', game_id=game['game_id'], tipoff=game['tipoff'], phase=phase, error=str(exc))
                 forecast['matchup_spread'] = spread_grade
             if args.commit:
                 if datetime.now(timezone.utc) >= timestamp(game['tipoff']):
@@ -526,7 +534,7 @@ def run(args):
                  adjusted_teams=[side for side in ('away','home') if adjustment and adjustment[side]['applied']])
         except Exception as exc:
             failures += 1
-            emit("game_failed", game_id=game["game_id"], error=str(exc))
+            emit("game_failed", game_id=game["game_id"], tipoff=game["tipoff"], phase=phase, error=str(exc))
     return int(failures > 0)
 
 
@@ -536,6 +544,7 @@ def main(argv=None):
     mode.add_argument("--evaluate", action="store_true")
     mode.add_argument("--commit", action="store_true")
     parser.add_argument("--limit", type=int, default=MAX_SLATE_GAMES)
+    recovery.add_argument(parser)
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= MAX_SLATE_GAMES:
         parser.error("--limit must be 1–200")
