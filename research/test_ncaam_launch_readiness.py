@@ -60,16 +60,26 @@ def test_default_builder_saves_all_119_games_and_repeat_is_idempotent(monkeypatc
     from shared import turso_storage,ncaaf_auto_builder
     monkeypatch.setattr(turso_storage,'is_turso_ready',lambda:True)
     monkeypatch.setattr(ncaaf_auto_builder,'eligible_markets',lambda *_a:([],[]))
-    saved=[]
+    bad_game=games[0]['game_id']
+    corrupt={'Date':'2026-11-01','Game Key':f'2026-11-01|ncaam|{bad_game}',
+             'Market':'Forecast','Selection':f'{bad_game}|unknown|early','Details JSON':'not json'}
+    saved=[corrupt]
     monkeypatch.setattr(runner.store,'rows',lambda _db,dataset,_day:saved if dataset==runner.store.FORECASTS else [])
     annotations=atomic_grade_storage(monkeypatch,runner,saved,Clock)
     monkeypatch.setenv('NCAAM_AUTO_BUILDER_ENABLED','1')
-    assert runner.main(['--commit'])==0
+    assert runner.main(['--commit'])==1
     assert len(saved)==119
-    assert len(annotations)==238
-    ids={json.loads(row['Details JSON'])['gameId'] for row in saved}
-    assert ids=={game['game_id'] for game in games}
-    assert runner.main(['--commit'])==0 and len(saved)==119
+    assert saved[0] is corrupt
+    assert len(annotations)==236
+    ids={json.loads(row['Details JSON'])['gameId'] for row in saved[1:]}
+    assert ids=={game['game_id'] for game in games}-{bad_game}
+    assert runner.main(['--commit'])==1 and len(saved)==119
+    assert saved[0] is corrupt
+    assert len(annotations)==236
+
+    with pytest.raises(ValueError,match='no exact game key'):
+        runner.forecast_history([{'Details JSON':'not json'}],'2026-11-01')
+
 
 
 def test_dispatcher_explicitly_supplies_full_ncaam_slate_limit(monkeypatch):

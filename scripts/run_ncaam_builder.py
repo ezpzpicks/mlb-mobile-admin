@@ -293,6 +293,38 @@ def load_lineups(db, slate, day, now, commit):
     return latest
 
 
+def forecast_history(rows, day):
+    """Quarantine a damaged forecast's exact game, never rebuild its identity.
+
+    These current-day rows serve only as per-game immutable revision history;
+    the prior settled team-response model uses a separate query.
+    """
+    history, blocked = [], set()
+    for row in rows:
+        key = str(row.get('Game Key', '')) if isinstance(row, dict) else ''
+        parts = key.split('|')
+        if len(parts) != 3 or parts[:2] != [day, 'ncaam'] or not parts[2].isdigit():
+            # No authoritative identity: cannot safely permit new saves.
+            raise ValueError('NCAAM saved forecast has no exact game key.')
+        gid = parts[2]
+        try:
+            doc = json.loads(row['Details JSON'])
+            if (not isinstance(doc, dict) or doc['gameId'] != gid or
+                not isinstance(doc['recordId'], str) or not isinstance(doc['modelVersion'], str) or
+                doc['phase'] not in {'early', 'pregame'} or not timestamp(doc['lockedAt']) or
+                not timestamp(doc['tipoff']) or timestamp(doc['lockedAt']) >= timestamp(doc['tipoff']) or
+                row.get('Date') != day or row.get('Market') != 'Forecast' or
+                row.get('Selection') != doc['recordId'] or
+                not (doc['recordId'] == f"{gid}|{doc['modelVersion']}|{doc['phase']}" or
+                     doc['recordId'].startswith(f"{gid}|{doc['modelVersion']}|{doc['phase']}|"))):
+                raise ValueError('Saved forecast identity or chronology mismatch.')
+            history.append(doc)
+        except (KeyError, ValueError, TypeError):
+            blocked.add(gid)
+            emit('forecast_history_rejected', game_id=gid, reason='invalid saved forecast; game quarantined')
+    return history, blocked
+
+
 def run(args):
     now = datetime.now(timezone.utc)
     if args.commit and os.getenv("NCAAM_AUTO_BUILDER_ENABLED", "").lower() not in {"1", "true", "yes"}:
@@ -306,10 +338,12 @@ def run(args):
     payload = json.loads(source)
     slate = parse_slate(payload, day, on_event=emit)
     existing = store.rows(db, store.FORECASTS, day)
-    history = [json.loads(row['Details JSON']) for row in existing]
+    history, blocked_history = forecast_history(existing, day)
     keys = {row['recordId'] for row in history}
     pending = []
     for game in slate:
+        if game["game_id"] in blocked_history:
+            continue
         lead = (timestamp(game["tipoff"]) - now).total_seconds() / 60
         if game["status"] != "STATUS_SCHEDULED" or lead < 10:
             continue
@@ -320,7 +354,7 @@ def run(args):
     emit("plan", date=day, pending=len(pending), existing=len(existing), limit=args.limit, model_version=model_version,
          mode="commit" if args.commit else "evaluate" if args.evaluate else "plan")
     if not pending or not (args.commit or args.evaluate):
-        return 0
+        return int(bool(blocked_history))
     from shared.ncaaf_auto_builder import eligible_markets
     emit("market_input_read_started", date=day)
     markets, rejected = eligible_markets(store.rows(db, "weekly_market_trends", day), now)
@@ -365,7 +399,7 @@ def run(args):
     modeled_slate = [game for game, _, _ in pending if game_markets[game['game_id']]]
     if not modeled_slate:
         for game, _, _ in pending: emit('waiting_for_market', game_id=game['game_id'], game=f"{game['away']} @ {game['home']}")
-        return 0
+        return int(bool(blocked_history))
     team_moments = None
     if model_version == REVISED_MODEL_VERSION:
         team_ids = {game[f'{side}_id'] for game in modeled_slate for side in ('away', 'home')}
@@ -385,7 +419,7 @@ def run(args):
     if player_inputs: player_inputs = indexed_player_bundle(player_inputs)
     lineups = load_lineups(db, modeled_slate, day, datetime.now(timezone.utc), args.commit)
     rosters = load_rosters(db, modeled_slate, lineups, season, datetime.now(timezone.utc), args.commit) if player_inputs else {}
-    failures = 0
+    failures = len(blocked_history)
     for game, phase, record_id in pending[:args.limit]:
         try:
             current = datetime.now(timezone.utc)
