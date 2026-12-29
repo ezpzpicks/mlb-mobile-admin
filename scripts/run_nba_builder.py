@@ -37,7 +37,11 @@ def clock():
     return datetime.now(timezone.utc)
 
 
+from shared import game_recovery as recovery
+
+
 def emit(event, **details):
+    recovery.capture("NBA", event, details)
     print(json.dumps({"sport": "NBA", "event": event, **details}, default=str), flush=True)
 
 
@@ -91,6 +95,8 @@ def run(args):
         if args.commit:
             store.initialize_tracking()
         slate = fetch_slate(str(local.date()))
+        slate["games"] = [g for g in slate["games"] if recovery.selected(args, g["game_id"])]
+        slate["excluded"] = [g for g in slate["excluded"] if recovery.selected(args, g.get("game_id"))]
         if args.commit and str(local.date()) >= "2026-12-21" and os.getenv("NBA_COMBINED_HISTORY_ENABLED") != "0":
             try:
                 from builders.nba_combined_history import load as load_combined, prepare as prepare_combined
@@ -105,7 +111,7 @@ def run(args):
                     emit("combined_spread_history",expected=len(targets),prepared=len(rows),written=written)
             except Exception as exc:
                 emit("combined_spread_history_unavailable",error=type(exc).__name__)
-        if args.commit or args.evaluate:
+        if (args.commit or args.evaluate) and not getattr(args, "game_id", None):
             try:
                 from builders.nba_rolling_writer import update_rolling
                 update_rolling(slate["games"], now, clock, args.commit, emit)
@@ -129,7 +135,7 @@ def run(args):
                     market_for_game(market_rows, game, now)
                     pending.append((game, phase))
                 except InputError as exc:
-                    emit("waiting_for_market", game_id=game["game_id"], reason=str(exc))
+                    emit("waiting_for_market", game_id=game["game_id"], tipoff=game["tipoff"], phase=phase, reason=str(exc))
         emit("plan", date=str(local.date()), pending=len(pending), availability_mode=availability_mode,
              mode="commit" if args.commit else "evaluate" if args.evaluate else "plan",
              games=[{"game_id": g["game_id"], "game": f"{g['away']['name']} @ {g['home']['name']}",
@@ -153,6 +159,8 @@ def run(args):
                     failures += 1
                     emit("injuries_unavailable", error=str(exc),
                          blocked_games=[game["game_id"] for game, _ in pending[:args.limit]])
+                    for game, phase in pending[:args.limit]:
+                        emit("game_failed", game_id=game["game_id"], tipoff=game["tipoff"], phase=phase, error=f"Availability source: {exc}")
             team_cache, box_cache = {}, {}
             for game, planned_phase in (pending[:args.limit] if injury is not None or rotowire is not None or availability_mode == "expected_rotation" else []):
                 try:
@@ -191,11 +199,11 @@ def run(args):
                         public_posting=False)
                 except Exception as exc:
                     failures += 1
-                    emit("game_failed", game_id=game["game_id"], phase=planned_phase,
+                    emit("game_failed", game_id=game["game_id"], tipoff=game["tipoff"], phase=planned_phase,
                          error=f"{type(exc).__name__}: {exc}")
         # Result reads are limited to recent pending games. No in-progress score
         # snapshots are written every tick and settled games stop being polled.
-        for gid in store.pending_game_ids((now - timedelta(days=7)).isoformat(), seed_records=seeds()):
+        for gid in ([] if getattr(args, "game_id", None) else store.pending_game_ids((now - timedelta(days=7)).isoformat(), seed_records=seeds())):
             try:
                 game, raw = fetch_game(gid)
                 if not game["completed"]:
@@ -227,6 +235,7 @@ def main(argv=None):
     parser.add_argument("--ignore-window", action="store_true")
     parser.add_argument("--check-rotowire", action="store_true", help="Fetch and validate public lineup HTML only; no database reads or writes.")
     parser.add_argument("--limit", type=int, default=16)
+    recovery.add_argument(parser)
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= 100:
         parser.error("--limit must be between 1 and 100")

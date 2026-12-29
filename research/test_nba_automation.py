@@ -175,6 +175,12 @@ class ScheduledPersistenceTests(unittest.TestCase):
             result = runner.run(self.args)
         return result, inputs_call.call_count, injuries_call.call_count, game_call.call_count
 
+    def test_recovery_target_never_builds_unrelated_slate_game(self):
+        self.args.game_id=["999999999"]
+        result=self.run_at(self.now)
+        self.assertEqual(result[:3],(0,0,0))
+        self.assertEqual(len(store.load_ledger()[0]),0)
+
     def test_partial_scoreboard_preserves_actual_runner_save_and_quarantines_bad_duplicate(self):
         self.assertEqual(self.run_at(self.now,partial_slate=True)[:3], (0,1,1), self.events)
         self.assertEqual(len(store.load_ledger()[0]),1)

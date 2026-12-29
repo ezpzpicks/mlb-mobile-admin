@@ -32,7 +32,11 @@ from shared.ncaaf_new_fixture import resolve_builder_schedule
 from shared.college_market_lines import fetch_covers_markets, missing_schedule_games
 
 
+from shared import game_recovery as recovery
+
+
 def emit(event, **details):
+    recovery.capture("NCAAF", event, details)
     print(json.dumps({"event": event, **details}, default=str), flush=True)
 
 
@@ -156,6 +160,10 @@ def run(args):
             emit("schedule_unavailable", category="official_date_unavailable", date=day, error=type(exc).__name__)
             return 1
         schedule, issues = resolve_builder_schedule(stored, official, day, now)
+        schedule = [g for g in schedule if recovery.selected(args, g["Game ID"])]
+        if getattr(args, "game_id", None):
+            targets = {(pair_key(g), datetime.fromisoformat(g["Game Time"])) for g in schedule}
+            markets = [m for m in markets if (m.pair, m.kickoff) in targets]
         posted_ids = {str(event.get("id", "")) for event in official if isinstance(event, dict)}
         for row in stored:
             if str(row.get("Game Date", "")) == day and str(row.get("Game ID", "")) not in posted_ids:
@@ -202,7 +210,7 @@ def run(args):
                        for side in ("Away", "Home")):
                     raise ValueError("requires explicit FBS-vs-FBS schedule classifications")
                 if protected_matchup(market, game, protected + previews):
-                    emit("already_saved", game=market.summary()["game"])
+                    emit("already_saved", game_id=str(game["Game ID"]), game=market.summary()["game"])
                     continue
                 # Legacy manual saves may predate the completion marker. Match
                 # personnel by indexed game ID even when its Date field is empty.
@@ -210,7 +218,7 @@ def run(args):
                 rows = db.query("SELECT row_index FROM dataset_rows WHERE sport='NCAAF' "
                                 f"AND dataset='personnel_snapshots' AND game_key={q(str(game['Game ID']))} LIMIT 1")
                 if rows:
-                    emit("already_saved", game=market.summary()["game"], reason="existing personnel snapshot")
+                    emit("already_saved", game_id=str(game["Game ID"]), game=market.summary()["game"], reason="existing personnel snapshot")
                     continue
                 pending.append((market, game))
             except ValueError as exc:
@@ -271,7 +279,7 @@ def run(args):
                      line_source=market.source)
             except Exception as exc:
                 failures += 1
-                emit("game_failed", game=market.summary()["game"], error=f"{type(exc).__name__}: {exc}")
+                emit("game_failed", game_id=str(game["Game ID"]), kickoff=game["Game Time"], game=market.summary()["game"], error=f"{type(exc).__name__}: {exc}")
         return 1 if failures else 0
     finally:
         emit("usage", **db.usage(), elapsed_seconds=round(time.monotonic() - started, 2),
@@ -285,6 +293,7 @@ def main():
     mode.add_argument("--commit", action="store_true")
     parser.add_argument("--ignore-window", action="store_true", help="Legacy compatibility flag; early runs now produce previews automatically.")
     parser.add_argument("--limit", type=int, default=8)
+    recovery.add_argument(parser)
     args = parser.parse_args()
     if not 1 <= args.limit <= 100:
         parser.error("--limit must be between 1 and 100")
