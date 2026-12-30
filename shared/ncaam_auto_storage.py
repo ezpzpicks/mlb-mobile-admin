@@ -78,10 +78,15 @@ def _settled_base_context_day(db, team_ids, *, key, season, as_of, reference_ver
         FROM dataset_rows WHERE sport='NCAAM' AND dataset='ncaam_market_projection_updates' AND {dates}
           AND game_key IN (SELECT game_key FROM finals)
       ), frozen AS MATERIALIZED (
-        SELECT game_key, min(julianday(json_extract(doc,'$.market_tracking.decision_as_of'))) AS cutoff
-        FROM frozen_docs
-        WHERE json_extract(doc,'$.market_tracking.final_pregame')=1
-        GROUP BY game_key
+        SELECT f.game_key, min(julianday(json_extract(d.doc,'$.market_tracking.decision_as_of'))) AS cutoff
+        FROM frozen_docs d JOIN finals f ON f.game_key=d.game_key
+        WHERE json_extract(d.doc,'$.market_tracking.final_pregame')=1
+          AND (coalesce(json_extract(f.g,'$."Fixture Revision"'),'')='' OR
+            (julianday(json_extract(d.doc,'$.tipoff'))=f.tip
+              AND json_extract(d.doc,'$.fixture_revision')=json_extract(f.g,'$."Fixture Revision"')
+              AND json_extract(d.doc,'$.fixture_venue_id')=json_extract(f.g,'$."Venue ID"')
+              AND json_extract(d.doc,'$.neutral_site')=CASE json_extract(f.g,'$."Neutral Site"') WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE -2 END))
+        GROUP BY f.game_key
       ), forecast_docs AS MATERIALIZED (
         SELECT game_key, row_index, json_extract(payload_json,'$."Details JSON"') AS doc
         FROM dataset_rows WHERE sport='NCAAM' AND dataset={q(FORECASTS)} AND {dates}
@@ -95,6 +100,11 @@ def _settled_base_context_day(db, team_ids, *, key, season, as_of, reference_ver
         FROM finals games JOIN forecast_docs forecasts ON forecasts.game_key=games.game_key
         LEFT JOIN frozen ON frozen.game_key=games.game_key
         WHERE julianday(json_extract(doc,'$.tipoff'))=tip
+          AND (coalesce(json_extract(g,'$."Fixture Revision"'),'')='' OR
+            (json_extract(doc,'$.fixture_revision')=json_extract(g,'$."Fixture Revision"')
+              AND json_extract(doc,'$.fixture_venue_id')=json_extract(g,'$."Venue ID"')
+              AND json_extract(doc,'$.neutral_site')=CASE json_extract(g,'$."Neutral Site"') WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE -2 END
+              AND julianday(json_extract(doc,'$.schedule_observed_at'))>=julianday(json_extract(g,'$."Fixture Revision At"'))))
           AND julianday(json_extract(doc,'$.lockedAt'))<tip
           AND julianday(json_extract(doc,'$.lockedAt'))<=coalesce(frozen.cutoff,tip)
           AND json_extract(doc,'$.gameId')=json_extract(g,'$."Game ID"')

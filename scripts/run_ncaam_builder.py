@@ -87,6 +87,8 @@ def parse_slate(payload, day, *, on_event=lambda *a, **kw: None):
             valid_time = comp.get("timeValid") is True or event.get("timeValid") is True
             game = {"game_id": str(event["id"]), "tipoff": tipoff.isoformat(), "date": day,
                     "season": int(event["season"]["year"]), "neutral_site": comp.get("neutralSite"),
+                    "fixture_venue_id": str((comp.get("venue") or {}).get("id") or ""),
+                    "fixture_venue_name": str((comp.get("venue") or {}).get("fullName") or ""),
                     "status": status.get("name") if valid_time else "UNKNOWN_TIME"}
             for side, team in sides.items():
                 game[side] = team["displayName"]
@@ -329,6 +331,33 @@ def forecast_history(rows, day):
     return history, blocked
 
 
+def revision_for_fixture(game, schedule_rows, observed_at):
+    """Authenticate a revision from the public schedule against a fresh ESPN event."""
+    candidates = [r for r in schedule_rows if r.get("Game ID") == game["game_id"]]
+    revisions = [r for r in candidates if r.get("Fixture Revision")]
+    if not revisions:
+        return ""
+    if len(candidates) != 1 or len(revisions) != 1:
+        raise ValueError("Ambiguous active fixture revision")
+    r = revisions[0]
+    if (r.get("Status") != "STATUS_SCHEDULED" or r.get("Completed") != "FALSE"
+            or r.get("Source") != "ESPN NCAAM schedule; ScoresAndOdds market lines"
+            or r.get("Date") != game["date"]
+            or r.get("Game Key") != f"{game['date']}|ncaam|{game['game_id']}"
+            or r.get("Away Team ID") != game["away_id"] or r.get("Home Team ID") != game["home_id"]
+            or timestamp(r["Game Time"]) != timestamp(game["tipoff"])
+            or not game.get("fixture_venue_id") or r.get("Venue ID") != game["fixture_venue_id"]
+            or type(game["neutral_site"]) is not bool or r.get("Neutral Site") != str(game["neutral_site"]).lower()
+            or observed_at < timestamp(r["Fixture Revision At"])):
+        raise ValueError("Waiting for matching revised fixture witness")
+    return r["Fixture Revision"]
+
+
+def fixture_fingerprint(game):
+    return {"tipoff": game["tipoff"], "neutral_site": game["neutral_site"],
+            "venue_id": game.get("fixture_venue_id", ""), "revision": game.get("fixture_revision", "")}
+
+
 def run(args):
     now = datetime.now(timezone.utc)
     if args.commit and os.getenv("NCAAM_AUTO_BUILDER_ENABLED", "").lower() not in {"1", "true", "yes"}:
@@ -342,6 +371,22 @@ def run(args):
     payload = json.loads(source)
     slate = parse_slate(payload, day, on_event=emit)
     slate = [g for g in slate if recovery.selected(args, g["game_id"])]
+    # An independently confirmed public fixture revision is an input identity,
+    # not an instruction to change scoring. Keep ordinary games running if
+    # the revision lookup temporarily fails.
+    try:
+        active_schedules = store.rows(db, "schedule", day)
+    except Exception as exc:
+        emit("fixture_revision_lookup_deferred", error=str(exc))
+        active_schedules = []
+    for game in slate:
+        try:
+            revision = revision_for_fixture(game, active_schedules, observed_at)
+            if revision:
+                game["fixture_revision"] = revision
+        except (ValueError, KeyError, TypeError) as exc:
+            game["status"] = "UNKNOWN_TIME"
+            emit("schedule_fixture_rejected", game_id=game["game_id"], tipoff=game["tipoff"], reason=str(exc))
     existing = store.rows(db, store.FORECASTS, day)
     history, blocked_history = forecast_history(existing, day)
     blocked_history = {gid for gid in blocked_history if recovery.selected(args, gid)}
@@ -355,7 +400,7 @@ def run(args):
             continue
         phase = "pregame" if lead <= 90 else "early"
         record_id = f"{game['game_id']}|{model_version}|{phase}"
-        if record_id not in keys:
+        if record_id not in keys or game.get('fixture_revision'):
             pending.append((game, phase, record_id))
         elif getattr(args, "game_id", None):
             emit("already_saved", game_id=game["game_id"], phase=phase, tipoff=game["tipoff"])
@@ -459,6 +504,10 @@ def run(args):
             # A quote change can change the factor grade's price context even
             # when the independent point projection has not changed.
             inputs['market_quote'] = {'home_spread':market['home_spread'], 'total':market['total'], 'source':market['source']}
+            # The exact fixture, not merely market or ratings, is material.
+            # A changed clock/venue/neutral classification must rebuild rather
+            # than reusing the preceding game's immutable forecast.
+            inputs['fixture'] = fixture_fingerprint(game)
             team_history = None
             if team_moments is not None:
                 team_history = {side: team_moments[game[f'{side}_id']] for side in ('away', 'home')}
@@ -493,7 +542,10 @@ def run(args):
                             player_profile_mode=player_inputs.get('profile_mode', 'unavailable') if player_inputs else 'unavailable',
                             availability_as_of=lineup['observedAt'] if lineup else '', availability_source=lineup['sourceUrl'] if lineup else '')
             forecast.update(recordId=record_id, gameId=game["game_id"], modelVersion=model_version,
-                            lockedAt=current.isoformat(), tipoff=game["tipoff"], phase=phase, inputDigest=digest)
+                            lockedAt=current.isoformat(), tipoff=game["tipoff"], phase=phase, inputDigest=digest,
+                            fixture_venue_id=game.get("fixture_venue_id",""), fixture_venue_name=game.get("fixture_venue_name",""),
+                            fixture_revision=game.get("fixture_revision",""),
+                            schedule_observed_at=observed_at.isoformat() if hasattr(observed_at,"isoformat") else observed_at)
             line_only = market['source'] == SCOREBOARD_SOURCE
             if line_only:
                 # A scoreboard quote is not split evidence; save only the independent forecast.
