@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 import math
 
@@ -10,6 +11,8 @@ from shared.market_grading import market_grade
 from shared.ncaaf_auto_builder import eligible_markets, team_key
 
 MARKET_POLICY = "nba-scoresandodds-v1"
+# Match the public early-finalization release; historical quotes retain their original window.
+EARLY_FINAL_EFFECTIVE_AT = datetime(2026, 12, 29, 19, 1, 19, tzinfo=timezone.utc)
 GRADE_POLICY = "shared-market-grade-nba-validation-normal-v1"
 # Frozen January–February validation errors of the selected ridge=15000,
 # ten-game model, 399 games. These are not the March–April test errors.
@@ -47,8 +50,9 @@ def market_for_game(rows, game, now):
     status = selected[0]["Snapshot Status"]
     if status == "FINAL_PREGAME":
         final_lead = (market.kickoff - market.captured).total_seconds() / 60
-        if not 10 <= final_lead <= 20:
-            raise InputError("ScoresAndOdds NBA final snapshot is outside the 10–20 minute window.")
+        maximum_lead = 30 if market.captured >= EARLY_FINAL_EFFECTIVE_AT else 20
+        if not 10 <= final_lead <= maximum_lead:
+            raise InputError(f"ScoresAndOdds NBA final snapshot is outside the 10–{maximum_lead} minute window.")
     elif lead <= 90 and age > 10:
         raise InputError("Refresh ScoresAndOdds NBA lines inside the 90-minute countdown.")
     return {"home_spread": market.home_spread, "total": market.total,
