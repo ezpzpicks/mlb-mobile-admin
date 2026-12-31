@@ -543,7 +543,7 @@ def test_malformed_event_copy_does_not_block_other_fixture_at_runner_entry(monke
 
 def test_revised_automatic_kickoff_recomputes_only_baseline_and_keeps_prior_official_rows(database):
     from dataclasses import replace
-    from shared.ncaaf_auto_builder import automatic_clock_revision
+    from shared.ncaaf_auto_builder import ET, automatic_clock_revision
     from shared.cfb_auto_persistence import save_revised_baseline
     db,connection,_=database
     builder,result,market=save_fixture()
@@ -568,3 +568,32 @@ def test_revised_automatic_kickoff_recomputes_only_baseline_and_keeps_prior_offi
     back={**game,"Game Time":market.kickoff.isoformat()}
     assert save_revised_baseline(db,builder,{**result,"game":back},back,market,active,now=NOW+timedelta(minutes=1))
     assert connection.execute("SELECT count(*) FROM ncaaf_fixture_build_revisions").fetchone()[0]==2
+
+
+def test_adjacent_date_auto_baseline_revises_exact_game_only(database):
+    from shared.ncaaf_auto_builder import ET, automatic_clock_revision
+    from shared.cfb_auto_persistence import save_revised_baseline
+    db, conn, _ = database
+    builder, result, market = save_fixture()
+    assert save_once(db,builder,result,market,now=NOW)
+    prior = json.loads(conn.execute("SELECT payload_json FROM dataset_rows WHERE dataset='daily_slate'").fetchone()[0])
+    old_date = (market.kickoff.astimezone(ET).date()-timedelta(days=1)).isoformat()
+    old_tip = (market.kickoff-timedelta(days=1)).isoformat()
+    prior.update({"Date":old_date,"Game Time":old_tip,"Build At":(NOW-timedelta(days=1)).isoformat()})
+    raw=json.dumps(prior)
+    conn.execute("UPDATE dataset_rows SET date_key=?,payload_json=? WHERE dataset='daily_slate'",(old_date,raw))
+    game={**result["game"],"Verified Schedule":True,"Game Time":market.kickoff.isoformat()}
+    old_official=conn.execute("SELECT dataset,payload_json FROM dataset_rows WHERE dataset!='daily_slate' ORDER BY dataset,row_index").fetchall()
+    assert automatic_clock_revision(game,[prior],NOW)==prior
+    assert automatic_clock_revision(game,[prior,{**prior,"Date":market.date}],NOW) is None
+    assert automatic_clock_revision(game,[{**prior,"Actual Away":"21"}],NOW) is None
+    assert automatic_clock_revision(game,[{**prior,"Date":"2026-11-19"}],NOW) is None
+    conn.execute("INSERT INTO dataset_rows(sport,dataset,row_index,payload_json,date_key,game_key) VALUES('NCAAF','daily_slate',222,?,?,?)",(json.dumps({"Game ID":"123","Result":"Final"}),market.date,"123"))
+    assert not save_revised_baseline(db,builder,{**result,"game":game},game,market,prior,now=NOW)
+    conn.execute("DELETE FROM dataset_rows WHERE dataset='daily_slate' AND row_index=222")
+    assert save_revised_baseline(db,builder,{**result,"game":game},game,market,prior,now=NOW)
+    assert conn.execute("SELECT date_key,original_json FROM ncaaf_fixture_build_revisions").fetchone()==(old_date,raw)
+    day,payload=conn.execute("SELECT date_key,payload_json FROM dataset_rows WHERE dataset='daily_slate'").fetchone()
+    assert day==market.date and json.loads(payload)["Date"]==market.date
+    assert conn.execute("SELECT dataset,payload_json FROM dataset_rows WHERE dataset!='daily_slate' ORDER BY dataset,row_index").fetchall()==old_official
+    assert not save_revised_baseline(db,builder,{**result,"game":game},game,market,prior,now=NOW)

@@ -157,14 +157,16 @@ def run(args):
                 previews.setdefault(str(row.get("Game ID")), []).append(row)
         from shared.nfl_auto_storage import nfl_revision_baseline, save_revised_nfl_baseline
         current_baselines=db.rows("daily_slate",str(local.date()))
-        revisions={g["Game ID"]:r for g in games if (r:=nfl_revision_baseline(g,current_baselines,now)) is not None}
+        adjacent_baselines=[row for delta in (-1,1) for row in db.rows("daily_slate",str(local.date()+timedelta(days=delta)))] if games else []
+        adjacent_ids={str(r["Game ID"]) for r in adjacent_baselines if r.get("Game ID")}
+        revisions={g["Game ID"]:r for g in games if (r:=nfl_revision_baseline(g,current_baselines+adjacent_baselines,now)) is not None}
         revised_ids={str(r["Game ID"]) for r in current_baselines if r.get("Fixture Revision")}
         plan=[]
         for g in games:
             gid=g["Game ID"]
             if args.next_game: phase="early"
             elif gid in revisions: phase="revision_"+revisions[gid][1]
-            elif gid in revised_ids: phase=None
+            elif gid in revised_ids or gid in adjacent_ids: phase=None
             else: phase=phase_for_game(g,now,previous,game_preview_ready=preview_matches_flex_clock(g,previews.get(gid,())))
             if phase:plan.append((g,phase))
         emit("plan", mode="evaluate" if args.evaluate else "commit" if args.commit else "plan", games=[{"game_id": g["Game ID"], "game": f"{g['Away Team']} @ {g['Home Team']}", "kickoff": g["Game Time"], "phase": phase} for g, phase in plan])
@@ -173,7 +175,7 @@ def run(args):
         if builder is None:
             builder = prepare_builder(db)
         if args.commit and not getattr(args, "game_id", None):
-            emit("early_props_published", games=publish_saved_early_props(db, builder, [g for g in games if g["Game ID"] not in revisions and g["Game ID"] not in revised_ids], previous, clock()))
+            emit("early_props_published", games=publish_saved_early_props(db, builder, [g for g in games if g["Game ID"] not in revisions and g["Game ID"] not in revised_ids and g["Game ID"] not in adjacent_ids], previous, clock()))
             settle_recent(db, builder, now)
             from shared.nfl_research_storage import settle_recent as settle_research
             try:
