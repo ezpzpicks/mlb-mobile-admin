@@ -64,3 +64,27 @@ def test_settled_history_ignores_superseded_venue_baseline_and_freeze():
         out=settled_base_context(Store,{"314","2771"},first_day=DATE,day="2026-12-30",season=2027,
             as_of="2026-12-30T05:00:00Z",reference_version=reference_version,revised_version=revised_version)
         assert [r["reference_margin"] for r in out]==[4]
+
+
+@pytest.mark.parametrize("status", ["STATUS_IN_PROGRESS", "STATUS_HALFTIME", "STATUS_END_PERIOD", "STATUS_FINAL"])
+def test_started_revised_fixture_is_not_a_pregame_recovery_incident(status):
+    from scripts.run_ncaam_builder import apply_pregame_fixture_revisions
+    game = {**GAME, "status": status}
+    after_tip = datetime(2026, 12, 30, 0, 37, tzinfo=timezone.utc)
+    events = []
+    apply_pregame_fixture_revisions([game], [{**ROW, "Status": status}], after_tip,
+                                    on_event=lambda event, **details: events.append(event))
+    assert events == []
+    assert game["status"] == status
+    assert "fixture_revision" not in game
+
+
+def test_genuine_pregame_revision_conflict_remains_isolated():
+    from scripts.run_ncaam_builder import apply_pregame_fixture_revisions
+    bad, healthy = dict(GAME), {**GAME, "game_id": "401921197"}
+    events = []
+    apply_pregame_fixture_revisions([bad, healthy], [{**ROW, "Venue ID": "1218"}], OBS,
+                                    on_event=lambda event, **details: events.append((event, details["game_id"])))
+    assert events == [("schedule_fixture_rejected", GAME["game_id"])]
+    assert bad["status"] == "UNKNOWN_TIME"
+    assert healthy["status"] == "STATUS_SCHEDULED"
