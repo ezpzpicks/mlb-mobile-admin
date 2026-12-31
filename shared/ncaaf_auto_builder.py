@@ -270,13 +270,15 @@ def save_once(db: Database, builder, result, market: MarketGame, now=None, previ
 
 
 def automatic_clock_revision(game, prior_rows, now):
-    """A verified upcoming exact automatic build on the same date can be
+    """A verified upcoming exact automatic build on the same or adjacent date can be
     revised. Unverified, completed, manual, or ambiguous builds stay protected.
     """
-    if not game.get("Verified Schedule"):
+    if game.get("Verified Schedule") is not True:
         return None
     tip = timestamp(game.get("Game Time"))
-    if not tip or tip <= now or str(game.get("Completed","")).lower() in {"true","1","yes"}:
+    if (not tip or tip <= now or tip.astimezone(ET).date()!=now.astimezone(ET).date()
+            or str(game.get("Completed","")).lower() in {"true","1","yes"}
+            or any(str(game.get(k,"")).strip() not in {"","None","nan"} for k in ("Actual Away","Actual Home"))):
         return None
     gid = str(game.get("Game ID",""))
     matches = [r for r in prior_rows if gid and str(r.get("Game ID",""))==gid]
@@ -284,7 +286,8 @@ def automatic_clock_revision(game, prior_rows, now):
     old=matches[0]
     saved_tip=timestamp(old.get("Game Time"))
     if (not saved_tip or saved_tip==tip or pair_key(old)!=pair_key(game)
-            or old.get("Date")!=tip.astimezone(ET).date().isoformat()
+            or old.get("Date")!=saved_tip.astimezone(ET).date().isoformat()
+            or abs((saved_tip.astimezone(ET).date()-tip.astimezone(ET).date()).days)>1
             or not str(old.get("Build Source","")).startswith("Scheduled ")
             or not str(old.get("Build Source","")).endswith(" builder")
             or not old.get("Build At")
