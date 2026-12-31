@@ -169,16 +169,28 @@ def load_ledger(*, seed_records=()) -> tuple[list[dict], list[dict]]:
 
 
 def combined_history_ids(date_key, games=None):
-    """Return current-clock history IDs; old signed rows are not current."""
+    """Return current-generation history IDs; the same tip can recur."""
     db = _backend()
     q = db._sql_text
-    rows = _read_if_initialized(db,"SELECT game_id,tipoff FROM nba_combined_spread_history WHERE date_key="+q(date_key))
+    rows = _read_if_initialized(db,"SELECT game_id,tipoff,'' AS fixture_revision FROM nba_combined_spread_history WHERE date_key="+q(date_key))
     if games is None:
         return {r["game_id"] for r in rows}
-    rows += _read_if_initialized(db,"SELECT game_id,tipoff FROM nba_combined_spread_history_revisions WHERE date_key="+q(date_key))
+    rows += _read_if_initialized(db,"SELECT game_id,tipoff,fixture_revision FROM nba_combined_spread_history_revisions WHERE date_key="+q(date_key))
     from builders.nba_model import timestamp
     tips = {g["game_id"]:timestamp(g["tipoff"],"tipoff") for g in games}
-    return {r["game_id"] for r in rows if r["game_id"] in tips and timestamp(r["tipoff"],"tipoff")==tips[r["game_id"]]}
+    if not tips: return set()
+    scheduled = db._result_rows(db._execute("SELECT payload_json FROM dataset_rows WHERE sport='NBA' AND dataset='schedule' AND date_key="+q(date_key)+" AND game_key IN ("+",".join(q(date_key+"|nba|"+g) for g in tips)+")"))
+    revisions={}
+    for saved in scheduled:
+        try:
+            game=json.loads(saved["payload_json"])
+            gid=game["Game ID"]
+            if gid in tips and timestamp(game["Game Time"],"tipoff")==tips[gid]:
+                revisions[gid]=game.get("Fixture Revision","")
+        except (KeyError,ValueError,TypeError):
+            continue
+    return {r["game_id"] for r in rows if r["game_id"] in tips and timestamp(r["tipoff"],"tipoff")==tips[r["game_id"]]
+            and r["fixture_revision"]==revisions.get(r["game_id"],"")}
 
 
 def revised_combined_history(game, day, now):
@@ -226,13 +238,13 @@ def save_combined_history(row):
     guard=""
     if row.get("fixtureRevision"):
         table="nba_combined_spread_history_revisions"
-        db._execute("CREATE TABLE IF NOT EXISTS "+table+" (date_key TEXT NOT NULL, game_id TEXT NOT NULL, tipoff TEXT NOT NULL, observed_at TEXT NOT NULL, payload_json TEXT NOT NULL, PRIMARY KEY(date_key,game_id,tipoff))")
+        db._execute("CREATE TABLE IF NOT EXISTS "+table+" (date_key TEXT NOT NULL, game_id TEXT NOT NULL, tipoff TEXT NOT NULL, observed_at TEXT NOT NULL, payload_json TEXT NOT NULL, fixture_revision TEXT NOT NULL, PRIMARY KEY(date_key,game_id,fixture_revision))")
         guard=(" AND EXISTS(SELECT 1 FROM dataset_rows WHERE sport='NBA' AND dataset='schedule' AND date_key="+q(row["date"])
                +" AND game_key="+q(row["date"]+"|nba|"+row["gameId"])
                +" AND json_extract(payload_json,'$.Status')='STATUS_SCHEDULED' AND json_extract(payload_json,'$.Completed')='FALSE'"
                +" AND json_extract(payload_json,'$.\"Fixture Revision\"')="+q(row["fixtureRevision"])
                +" AND julianday(json_extract(payload_json,'$.\"Game Time\"'))=julianday("+q(row["tipoff"])+"))")
-    sql=("INSERT INTO "+table+"(date_key,game_id,tipoff,observed_at,payload_json) SELECT "
-         +",".join(q(row[k]) for k in fields)+","+q(_payload(row))+" WHERE julianday("+q(row["observedAt"])+")<=julianday('now')"
+    sql=("INSERT INTO "+table+"(date_key,game_id,tipoff,observed_at,payload_json"+(",fixture_revision" if row.get("fixtureRevision") else "")+") SELECT "
+         +",".join(q(row[k]) for k in fields)+","+q(_payload(row))+(","+q(row["fixtureRevision"]) if row.get("fixtureRevision") else "")+" WHERE julianday("+q(row["observedAt"])+")<=julianday('now')"
          +" AND julianday('now')<julianday("+q(row["tipoff"])+")"+guard+" ON CONFLICT DO NOTHING RETURNING game_id")
     return bool(db._result_rows(db._execute(sql)))
