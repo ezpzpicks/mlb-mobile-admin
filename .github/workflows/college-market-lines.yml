@@ -7,6 +7,8 @@ on:
       - 'shared/data/collegeSourceIdentity.json'
       - 'scripts/run_ncaam_builder.py'
       - 'research/test_college_source_identity.py'
+      - 'builders/ncaam_lineups.py'
+      - 'research/test_ncaam_lineups.py'
       - 'shared/ncaaf_auto_builder.py'
       - 'shared/ncaaf_schedule_clock.py'
       - 'shared/ncaaf_new_fixture.py'
@@ -32,6 +34,8 @@ on:
       - 'shared/data/collegeSourceIdentity.json'
       - 'scripts/run_ncaam_builder.py'
       - 'research/test_college_source_identity.py'
+      - 'builders/ncaam_lineups.py'
+      - 'research/test_ncaam_lineups.py'
       - 'shared/ncaaf_auto_builder.py'
       - 'shared/ncaaf_schedule_clock.py'
       - 'shared/ncaaf_new_fixture.py'
@@ -61,6 +65,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install pandas requests beautifulsoup4 pytest streamlit
-      - run: python -m pytest -q research/test_college_source_identity.py
+      - run: python -m pytest -q research/test_college_source_identity.py research/test_ncaam_lineups.py
       - run: python -m py_compile shared/college_market_lines.py shared/ncaaf_auto_builder.py shared/cfb_auto_persistence.py scripts/run_ncaaf_builder.py builders/cbb_builder.py
       - run: python -m pytest research/test_college_market_lines.py research/test_ncaaf_auto_builder.py research/test_ncaaf_new_fixture.py research/test_ncaaf_charlotte_weather.py research/test_ncaaf_dec4_fixture.py research/test_cfb_postseason_history.py -q

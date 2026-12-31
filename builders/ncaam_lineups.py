@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 from builders.ncaam_model import team_key, timestamp
 from shared.espn_ncaam_lines import response_observed_at
+from shared.college_source_identity import matches_college_source_id
 
 URL = 'https://www.rotowire.com/daily/ncaab/lineups.php'
 ET = ZoneInfo('America/New_York')
@@ -48,7 +49,7 @@ def parse_lineups(html, games, observed_at, source_url=URL):
             # player list attached to its verified team when mapping it back.
             matches = [(g, reverse) for g in games
                        for reverse in ((False, True) if g.get('neutral_site') is True else (False,))
-                       if all(team_key(names[1-i if reverse else i]) in {team_key(a) for a in g[side+'_aliases']}
+                       if all(matches_college_source_id("NCAAM", names[1-i if reverse else i], g[side+'_id'], g[side+'_aliases'])
                               for i, side in enumerate(('away', 'home')))]
             if not matches:
                 continue
