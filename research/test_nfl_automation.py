@@ -485,3 +485,29 @@ def test_verified_nfl_time_revision_rebuilds_only_baseline_and_preserves_signed_
     assert nfl_revision_baseline(moved,[new],NOW+timedelta(hours=2))==(new,"pregame")
     assert nfl_revision_baseline(moved,[new],NOW+timedelta(hours=2,minutes=51)) is None
     assert nfl_revision_baseline({**moved,"Away Score":"0","Home Score":"0"},[prior],NOW) is None
+
+
+def test_adjacent_date_nfl_generation_preserves_signed_records_and_rejects_conflict(database):
+    from shared.nfl_auto_storage import nfl_revision_baseline, save_revised_nfl_baseline
+    db,conn=database
+    g={**game(),"Verified Schedule":True,"ESPN Game ID":"401900123"}
+    old=game(NOW-timedelta(days=1)+timedelta(hours=5))
+    prior={"Date":old["Date"],"Game ID":g["Game ID"],"Away Team":g["Away Team"],"Home Team":g["Home Team"],"Game Time":old["Game Time"],"Build At":(NOW-timedelta(days=1)).isoformat(),"Build Policy":POLICY,"Build Phase":"pregame"}
+    raw=json.dumps(prior)
+    result={"slate":{**prior,"Projected Away":23,"Projected Home":24},"provenance":{"props":{"observed_at":NOW.isoformat()},"depth_observed_at":NOW.isoformat(),"game_market_observed_at":NOW.isoformat(),"inactives":{"observed_at":NOW.isoformat()}}}
+    conn.execute("INSERT INTO dataset_rows(sport,dataset,row_index,payload_json,date_key,game_key) VALUES('NFL','daily_slate',1,?,?,?)",(raw,old["Date"],g["Game ID"]))
+    conn.execute("INSERT INTO nfl_auto_runs VALUES(?,?,?,?,?,?,?)",(g["Game ID"],"pregame",POLICY,old["Date"],prior["Build At"],"original",json.dumps({"original":"sealed"})))
+    signed=conn.execute("SELECT * FROM nfl_auto_runs").fetchall()
+    assert nfl_revision_baseline(g,[prior],NOW)==(prior,"early")
+    assert nfl_revision_baseline(g,[prior,{**prior,"Date":g["Date"]}],NOW) is None
+    assert nfl_revision_baseline(g,[{**prior,"Actual Home":"7"}],NOW) is None
+    assert nfl_revision_baseline(g,[{**prior,"Date":"2035-10-18"}],NOW) is None
+    conn.execute("INSERT INTO dataset_rows(sport,dataset,row_index,payload_json,date_key,game_key) VALUES('NFL','daily_slate',222,?,?,?)",(json.dumps({"Game ID":g["Game ID"],"Result":"Final"}),g["Date"],g["Game ID"]))
+    assert not save_revised_nfl_baseline(db,result,g,prior,"early",NOW)
+    conn.execute("DELETE FROM dataset_rows WHERE dataset='daily_slate' AND row_index=222")
+    assert save_revised_nfl_baseline(db,result,g,prior,"early",NOW)
+    assert conn.execute("SELECT date_key,original_json FROM nfl_fixture_build_revisions").fetchone()==(old["Date"],raw)
+    day,payload=conn.execute("SELECT date_key,payload_json FROM dataset_rows WHERE dataset='daily_slate'").fetchone()
+    assert day==g["Date"] and json.loads(payload)["Date"]==g["Date"]
+    assert conn.execute("SELECT * FROM nfl_auto_runs").fetchall()==signed
+    assert not save_revised_nfl_baseline(db,result,g,prior,"early",NOW)
