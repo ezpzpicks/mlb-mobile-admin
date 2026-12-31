@@ -165,3 +165,11 @@ def test_input_cache_reuses_newest_observation_and_preserves_existing_team_cache
     monkeypatch.setattr(runner.store,'upsert',lambda _db,_dataset,row: writes.append(row))
     runner.cached_input(None,runner.store.RATINGS,'2026-11-01',URL,lambda *_a: {'season':2027,'observed_at':NOW.isoformat()},2027,NOW,True)
     assert writes[0]['Game Key'] == 'ratings|2026-11-01' and writes[0]['Market'] == 'Ratings'
+
+
+def test_verified_rotowire_school_alias_keeps_exact_espn_identity():
+    renamed=HTML.replace('Notre Dame', 'UNC-Charlotte')
+    game={**GAMES[0], 'away':'Charlotte 49ers','away_id':'2429','away_aliases':['Charlotte']}
+    lineups, _, _=parse_lineups(renamed,[game],NOW.isoformat())
+    assert len(lineups)==1 and lineups[0]['away']['team']=='Charlotte 49ers'
+    assert parse_lineups(renamed,[{**game,'away_id':'153'}],NOW.isoformat())[0]==[]

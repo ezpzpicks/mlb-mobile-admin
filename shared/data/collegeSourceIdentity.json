@@ -1,5 +1,5 @@
 {
-  "version": "college-source-identity-2026-12-31-v1",
+  "version": "college-source-identity-2026-12-31-v2",
   "verifiedAt": "2026-12-31",
   "NCAAM": {
     "2": {"name":"Auburn","aliases":["AUB","Auburn","Auburn Tigers","auburn-tigers"],"scoresAndOdds":["Auburn"],"covers":["Auburn"]},
@@ -260,7 +260,7 @@
     "2426": {"name":"Navy","aliases":["NAVY","Navy","Navy Midshipmen","navy-midshipmen"],"scoresAndOdds":["Navy"],"covers":["Navy"]},
     "2427": {"name":"UNC Asheville","aliases":["UNC Asheville","UNC Asheville Bulldogs","UNCA","unc-asheville-bulldogs"],"scoresAndOdds":["UNC Asheville"],"covers":["UNC Asheville"]},
     "2428": {"name":"North Carolina Central","aliases":["NC Central","NCCU","North Carolina Central","North Carolina Central Eagles","north-carolina-central-eagles"],"scoresAndOdds":["North Carolina Central"],"covers":["NC Central"]},
-    "2429": {"name":"Charlotte","aliases":["CLT","Charlotte","Charlotte 49ers","charlotte-49ers"],"scoresAndOdds":["Charlotte"],"covers":["Charlotte"]},
+    "2429": {"name":"Charlotte","aliases":["CLT","Charlotte","Charlotte 49ers","UNC-Charlotte","charlotte-49ers"],"scoresAndOdds":["Charlotte"],"covers":["Charlotte"]},
     "2430": {"name":"UNC Greensboro","aliases":["UNC Greensboro","UNC Greensboro Spartans","UNCG","unc-greensboro-spartans"],"scoresAndOdds":["UNC Greensboro"],"covers":["UNC Greensboro"]},
     "2433": {"name":"UL Monroe","aliases":["Louisiana Monroe","Louisiana-Monroe","UL Monroe","UL Monroe Warhawks","ULM","louisiana monroe","louisiana-monroe-warhawks","ul monroe","ul-monroe-warhawks","ulm"],"scoresAndOdds":["Louisiana-Monroe"],"covers":["UL Monroe"]},
     "2437": {"name":"Omaha","aliases":["Nebraska Omaha","OMA","Omaha","Omaha Mavericks","omaha-mavericks"],"scoresAndOdds":["Omaha"],"covers":["Nebraska Omaha"]},
