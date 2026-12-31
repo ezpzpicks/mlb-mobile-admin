@@ -16,6 +16,7 @@ import math
 import re
 import unicodedata
 from zoneinfo import ZoneInfo
+from shared.college_source_identity import college_source_name
 
 ET = ZoneInfo("America/New_York")
 AUTO_TAB = "ncaaf_auto_builder_runs"
@@ -38,7 +39,7 @@ _ALIASES = {
 
 
 def team_key(value) -> str:
-    value = unicodedata.normalize("NFKD", str(value or ""))
+    value = unicodedata.normalize("NFKD", str(college_source_name("NCAAF", value) or value or ""))
     value = "".join(ch for ch in value if not unicodedata.combining(ch))
     value = re.sub(r"[^a-z0-9]+", " ", value.lower().replace("&", "and")).strip()
     # ScoresAndOdds abbreviates State even when the schedule spells it out.
