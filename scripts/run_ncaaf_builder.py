@@ -8,7 +8,7 @@ enables atomic saves, and additionally requires NCAAF_AUTO_BUILDER_ENABLED=1.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -173,6 +173,9 @@ def run(args):
                 emit("schedule_resolution", date=day, **issue)
         protected = [row for tab in (AUTO_TAB, "builder_completed", "bet_tracker") for row in db.rows(tab, day)]
         baseline_rows=db.rows("daily_slate",day)
+        adjacent_baselines=[row for delta in (-1,1) for row in db.rows("daily_slate",(local.date()+timedelta(days=delta)).isoformat())] if schedule else []
+        adjacent_ids={str(r["Game ID"]) for r in adjacent_baselines if r.get("Game ID")}
+        baseline_rows+=adjacent_baselines
         revisions={str(g["Game ID"]):prior for g in schedule if (prior:=automatic_clock_revision(g,baseline_rows,now)) is not None}
         missing = missing_schedule_games(markets, schedule, protected, now)
         for g in schedule:
@@ -215,6 +218,9 @@ def run(args):
                        for side in ("Away", "Home")):
                     raise ValueError("requires explicit FBS-vs-FBS schedule classifications")
                 revision=revisions.get(str(game["Game ID"]))
+                if str(game["Game ID"]) in adjacent_ids and not revision:
+                    emit("already_saved", game_id=str(game["Game ID"]), game=market.summary()["game"], reason="unresolved adjacent-date baseline identity")
+                    continue
                 if protected_matchup(market, game, protected + previews) and not revision:
                     emit("already_saved", game_id=str(game["Game ID"]), game=market.summary()["game"])
                     continue
