@@ -34,6 +34,7 @@ from shared import ncaam_auto_storage as store
 from shared.ncaam_scoreboard_lines import DATASET as SCOREBOARD_DATASET, SOURCE as SCOREBOARD_SOURCE, scoreboard_market
 from shared.espn_ncaam_lines import parse_espn_ncaam_lines, response_observed_at
 from shared.ncaam_division_one import division_one_matchup, division_one_aliases
+from shared.college_source_identity import matches_college_source_id
 from builders.ncaam_matchup_grades import market_reference, policy_digest, population_benchmark
 from builders.ncaam_matchup_live import capture_grade, grade_storage_row, load_reference_quotes, unavailable_grade
 from builders.ncaam_spread_grades import load_spread_policy, capture_spread_grade, unavailable_spread_grade, spread_storage_row
@@ -111,8 +112,8 @@ def parse_slate(payload, day, *, on_event=lambda *a, **kw: None):
 def bind_market(game, markets):
     matches = []
     for market in markets:
-        away = lambda name: any(team_key(a) == team_key(name) for a in game["away_aliases"])
-        home = lambda name: any(team_key(h) == team_key(name) for h in game["home_aliases"])
+        away = lambda name: matches_college_source_id("NCAAM", name, game["away_id"], game["away_aliases"])
+        home = lambda name: matches_college_source_id("NCAAM", name, game["home_id"], game["home_aliases"])
         forward = away(market.away) and home(market.home)
         reverse = game["neutral_site"] is True and home(market.away) and away(market.home)
         if (forward or reverse) and abs((timestamp(game["tipoff"]) - market.kickoff).total_seconds()) <= 300:
