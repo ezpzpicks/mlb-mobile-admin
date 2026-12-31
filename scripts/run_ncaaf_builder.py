@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from shared.ncaaf_auto_builder import (
     ASSUMED_ODDS, AUTO_TAB, Database, ET, eligible_markets, match_schedule,
-    pair_key, protected_matchup, save_once,
+    pair_key, protected_matchup, save_once, automatic_clock_revision, timestamp,
 )
 from shared.ncaaf_schedule_clock import candidate, fetch_scoreboard
 from shared.ncaaf_fixture_weather import fixture_forecast
@@ -172,7 +172,12 @@ def run(args):
             if issue["category"] != "not_scheduled_pregame":
                 emit("schedule_resolution", date=day, **issue)
         protected = [row for tab in (AUTO_TAB, "builder_completed", "bet_tracker") for row in db.rows(tab, day)]
+        baseline_rows=db.rows("daily_slate",day)
+        revisions={str(g["Game ID"]):prior for g in schedule if (prior:=automatic_clock_revision(g,baseline_rows,now)) is not None}
         missing = missing_schedule_games(markets, schedule, protected, now)
+        for g in schedule:
+            if str(g["Game ID"]) in revisions and g not in missing and not any(m.pair==pair_key(g) and m.kickoff==timestamp(g["Game Time"]) for m in markets):
+                missing.append(g)
         # Legacy manual saves may have only personnel snapshots. Avoid fetching
         # fallback lines for those protected matchups on every half-hour tick.
         missing_unbuilt = []
@@ -180,7 +185,7 @@ def run(args):
         for game in missing:
             existing = db.query("SELECT row_index FROM dataset_rows WHERE sport='NCAAF' "
                                 f"AND dataset='personnel_snapshots' AND game_key={q(str(game['Game ID']))} LIMIT 1")
-            if not existing:
+            if not existing or str(game["Game ID"]) in revisions:
                 missing_unbuilt.append(game)
         if missing_unbuilt:
             try:
@@ -209,7 +214,8 @@ def run(args):
                 if any(str(game.get(f"{side} Classification", "")).strip().lower() != "fbs"
                        for side in ("Away", "Home")):
                     raise ValueError("requires explicit FBS-vs-FBS schedule classifications")
-                if protected_matchup(market, game, protected + previews):
+                revision=revisions.get(str(game["Game ID"]))
+                if protected_matchup(market, game, protected + previews) and not revision:
                     emit("already_saved", game_id=str(game["Game ID"]), game=market.summary()["game"])
                     continue
                 # Legacy manual saves may predate the completion marker. Match
@@ -217,10 +223,10 @@ def run(args):
                 q = turso._sql_text
                 rows = db.query("SELECT row_index FROM dataset_rows WHERE sport='NCAAF' "
                                 f"AND dataset='personnel_snapshots' AND game_key={q(str(game['Game ID']))} LIMIT 1")
-                if rows:
+                if rows and not revision:
                     emit("already_saved", game_id=str(game["Game ID"]), game=market.summary()["game"], reason="existing personnel snapshot")
                     continue
-                pending.append((market, game))
+                pending.append((market, game, revision))
             except ValueError as exc:
                 related = [row for row in schedule if pair_key(row) == market.pair]
                 if not related:
@@ -233,13 +239,13 @@ def run(args):
                      quote_utc=market.kickoff.astimezone(timezone.utc).isoformat(),
                      candidates=[candidate(row) for row in related], reason=str(exc))
         emit("plan", date=day, pending=len(pending), mode="commit" if args.commit else "evaluate" if args.evaluate else "plan",
-             games=[{**market.summary(), "schedule":candidate(row)} for market, row in pending[:args.limit]])
+             games=[{**market.summary(), "schedule":candidate(row)} for market, row, _revision in pending[:args.limit]])
         if not pending or not (args.evaluate or args.commit):
             return 0
         builder = prepare_builder(db)
         context = {}
         failures = 0
-        for market, game in pending[:args.limit]:
+        for market, game, revision in pending[:args.limit]:
             try:
                 season, week = int(float(game["Season"])), int(float(game["Week"]))
                 history = None
@@ -269,7 +275,18 @@ def run(args):
                         emit("skipped", game=market.summary()["game"], reason="game started while preparing model inputs")
                         continue
                     result = compute(builder, game, market, context[key])
-                saved = save_once(db, builder, result, market, preview=preview) if args.commit else False
+                if revision:
+                    # A cold build may take minutes; independently recheck the
+                    # exact current kickoff before a revised baseline save.
+                    fresh, _ = resolve_builder_schedule(stored,fetch_scoreboard(day),day,datetime.now(timezone.utc))
+                    checked=[g for g in fresh if str(g["Game ID"])==str(game["Game ID"]) and pair_key(g)==pair_key(game)
+                             and timestamp(g["Game Time"])==market.kickoff]
+                    if len(checked)!=1 or not automatic_clock_revision(checked[0],[revision],datetime.now(timezone.utc)):
+                        raise ValueError("Revised kickoff changed or elapsed during build")
+                    from shared.cfb_auto_persistence import save_revised_baseline
+                    saved=save_revised_baseline(db,builder,result,checked[0],market,revision) if args.commit else False
+                else:
+                    saved = save_once(db, builder, result, market, preview=preview) if args.commit else False
                 slate = builder.slate_row(result).iloc[0]
                 emit("built", phase="preview" if preview else "pregame", game=market.summary()["game"], game_id=str(game["Game ID"]), saved=saved,
                      spread=slate["Spread Pick"], spread_grade="Ungraded preview" if preview else slate["Spread Grade"],
