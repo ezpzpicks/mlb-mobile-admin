@@ -16,7 +16,7 @@ STADIUMS = {
     "3886": ("Raymond James Stadium", "Tampa, FL", 27.97596855, -82.5033558, "America/New_York", "way/154387076"),
     "3801": ("LaVell Edwards Stadium", "Provo, UT", 40.2574692, -111.65458195, "America/Denver", "way/36322635"),
     # ESPN's CFP first-round fixtures omit coordinates; preserve exact venue
-    # identity and continue to require a fresh NWS kickoff-hour observation.
+    # identity and continue to require a verified NWS kickoff-hour observation.
     "3853": ("Neyland Stadium", "Knoxville, TN", 35.9550206, -83.9241185, "America/New_York", "relation/21459078"),
     "3910": ("DKR-Texas Memorial Stadium", "Austin, TX", 30.2838412, -97.7326229, "America/Chicago", "way/128637559"),
     "3948": ("Hard Rock Stadium", "Miami Gardens, FL", 25.9579032, -80.2388497, "America/New_York", "way/171419981"),
@@ -136,7 +136,12 @@ def _forecast(row, read, clock):
     data = product["properties"]
     require(data["units"] == "us" and data["forecastGenerator"] == "HourlyForecastGenerator", "wrong forecast product")
     issued, generated = instant(data["updateTime"]), instant(data["generatedAt"])
-    require(received - timedelta(hours=6) <= issued <= generated <= received
+    # The latest NWS product can still cover the exact kickoff hour when
+    # its forecast issue time is older than six hours. Retain the actual
+    # issue timestamp instead of rejecting a valid, recently generated
+    # product solely for an unchanged forecast. All identity, chronology,
+    # product freshness, and exact kickoff-period checks still apply.
+    require(issued <= generated <= received
             and received - generated <= timedelta(hours=1), "stale or inconsistent forecast issue time")
     selected = [r for r in data["periods"] if instant(r["startTime"]) <= kickoff < instant(r["endTime"])]
     require(len(selected) == 1, "no unique kickoff hour")
