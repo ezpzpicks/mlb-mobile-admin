@@ -100,9 +100,21 @@ def run(args):
         if args.commit and str(local.date()) >= "2026-12-21" and os.getenv("NBA_COMBINED_HISTORY_ENABLED") != "0":
             try:
                 from builders.nba_combined_history import load as load_combined, prepare as prepare_combined
-                existing = store.combined_history_ids(str(local.date()))
+                existing = store.combined_history_ids(str(local.date()),slate["games"])
                 targets = [g for g in slate["games"] if g["game_id"] not in existing and g["state"]=="pre"
                            and g["status"]=="STATUS_SCHEDULED" and g["completed"] is False]
+                if targets:
+                    revised_written = []
+                    for g in targets:
+                        try:
+                            r = store.revised_combined_history(g,str(local.date()),clock())
+                            if r is not None and store.save_combined_history(r):
+                                revised_written.append(r["gameId"])
+                        except (ValueError, KeyError, TypeError) as exc:
+                            emit("combined_spread_history_revision_rejected",game_id=g["game_id"],reason=str(exc))
+                    if revised_written:
+                        emit("combined_spread_history_revised",written=revised_written)
+                    targets = [g for g in targets if g["game_id"] not in revised_written]
                 if targets:
                     year = local.year + (local.month >= 7)
                     prior = fetch_slate(str(local.date() - timedelta(days=1)))["games"]
