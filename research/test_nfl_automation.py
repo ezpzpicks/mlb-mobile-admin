@@ -455,3 +455,33 @@ def test_large_archives_are_compressed_and_planning_reads_only_metadata(database
     assert len(raw) < len(json.dumps(result)) / 2
     assert db.run_payload(game()["Game ID"], "early")["large_evidence"] == result["large_evidence"]
     assert "payload_json" not in db.runs(game()["Date"])[(game()["Game ID"], "early")]
+
+
+def test_verified_nfl_time_revision_rebuilds_only_baseline_and_preserves_signed_runs(database):
+    from shared.nfl_auto_storage import nfl_revision_baseline, save_revised_nfl_baseline
+    db,conn=database
+    g=game()
+    common={"Date":g["Date"],"Game ID":g["Game ID"],"Away Team":g["Away Team"],"Home Team":g["Home Team"],"Game Time":g["Game Time"],"Build At":NOW.isoformat(),"Build Policy":POLICY,"Build Phase":"pregame"}
+    result={"slate":{**common,"Projected Away":23,"Projected Home":24},"provenance":{"props":{"observed_at":NOW.isoformat()},"depth_observed_at":NOW.isoformat(),"game_market_observed_at":NOW.isoformat(),"inactives":{"observed_at":NOW.isoformat()}}}
+    conn.execute("INSERT INTO dataset_rows(sport,dataset,row_index,payload_json,date_key,game_key) VALUES('NFL','daily_slate',1,?,?,?)",(json.dumps(common),g["Date"],g["Game ID"]))
+    conn.execute("INSERT INTO dataset_rows(sport,dataset,row_index,payload_json,date_key,game_key) VALUES('NFL','bet_tracker',1,?,?,?)",(json.dumps({"Game ID":g["Game ID"],"Result":"Pending"}),g["Date"],g["Game ID"]))
+    conn.execute("INSERT INTO nfl_auto_runs VALUES(?,?,?,?,?,?,?)",(g["Game ID"],"pregame",POLICY,g["Date"],NOW.isoformat(),"original",json.dumps({"original":"sealed"})))
+    prior=db.rows("daily_slate")[0]
+    raw=conn.execute("SELECT payload_json FROM dataset_rows WHERE dataset='daily_slate'").fetchone()[0]
+    original=conn.execute("SELECT dataset,payload_json FROM dataset_rows WHERE dataset!='daily_slate' ORDER BY dataset,row_index").fetchall()
+    runs=conn.execute("SELECT * FROM nfl_auto_runs").fetchall()
+    moved={**g,"Game Time":(NOW+timedelta(hours=3)).isoformat(),"Verified Schedule":True,"ESPN Game ID":"401900123"}
+    assert nfl_revision_baseline(moved,[prior],NOW)==(prior,"early")
+    assert save_revised_nfl_baseline(db,copy.deepcopy(result),moved,prior,"early",NOW)
+    new=db.rows("daily_slate")[0]
+    assert new["Game Time"]==moved["Game Time"] and new["Fixture Revision"]
+    assert conn.execute("SELECT original_json FROM nfl_fixture_build_revisions").fetchone()[0]==raw
+    assert conn.execute("SELECT dataset,payload_json FROM dataset_rows WHERE dataset!='daily_slate' ORDER BY dataset,row_index").fetchall()==original
+    assert conn.execute("SELECT * FROM nfl_auto_runs").fetchall()==runs
+    assert not save_revised_nfl_baseline(db,copy.deepcopy(result),moved,prior,"early",NOW)
+    assert nfl_revision_baseline({**moved,"Verified Schedule":False},[prior],NOW) is None
+    assert nfl_revision_baseline(moved,[{**prior,"Build Policy":"manual"}],NOW) is None
+    assert nfl_revision_baseline(moved,[{**prior,"Actual Away":"21"}],NOW) is None
+    assert nfl_revision_baseline(moved,[new],NOW+timedelta(hours=2))==(new,"pregame")
+    assert nfl_revision_baseline(moved,[new],NOW+timedelta(hours=2,minutes=51)) is None
+    assert nfl_revision_baseline({**moved,"Away Score":"0","Home Score":"0"},[prior],NOW) is None

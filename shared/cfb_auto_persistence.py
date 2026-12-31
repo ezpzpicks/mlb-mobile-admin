@@ -181,3 +181,51 @@ def save_once_transaction(db, builder, result, market, now=None, preview=False):
     rows = turso._result_rows(results[len(requests) - 3])
     return bool(rows and int(rows[0]["saved"]))
 
+
+
+def save_revised_baseline(db,builder,result,game,market,prior,now=None):
+    """Archive the exact previous auto-built baseline, update only its
+    projection row. Never rewrite official picks, personnel or settle history.
+    """
+    from shared import turso_storage as turso
+    from shared.ncaaf_auto_builder import automatic_clock_revision, timestamp
+    stamp=now or datetime.now(timezone.utc)
+    if automatic_clock_revision(game,[prior],stamp) is None or timestamp(game["Game Time"])!=market.kickoff:
+        return False
+    q=turso._sql_text
+    gid,day=str(game["Game ID"]),market.date
+    current_tip=market.kickoff.isoformat()
+    oldtip=str(prior["Game Time"])
+    revision=hashlib.sha256(json.dumps([gid,day,oldtip,current_tip,prior["Build At"],stamp.isoformat()]).encode()).hexdigest()
+    frame=builder.slate_row(result).copy()
+    import pandas as pd
+    row={str(k):"" if v is None or pd.isna(v) else str(v) for k,v in frame.iloc[0].to_dict().items()}
+    for settled_field in ("Actual Away","Actual Home","Result"): row.pop(settled_field,None)
+    row.update({"Date":day,"Game ID":gid,"Game Time":current_tip,"Build At":stamp.isoformat(),
+        "Build Source":f"Scheduled {market.source} builder","Build Captured At":market.captured.isoformat(),
+        "Odds Assumption":str(ASSUMED_ODDS),"Market Source URL":market.source_url,
+        "Fixture Revision":revision,"Build Phase":"pregame"})
+    # Check exact prior identity, verified clock, and current pregame time
+    # inside the same transaction. No changes to trackers or completion rows.
+    clock=f"datetime({q(now.isoformat())})" if now else "datetime('now')"
+    scope=f"sport='NCAAF' AND dataset='daily_slate' AND game_key={q(gid)} AND date_key={q(day)}"
+    prior_guard=(f"json_extract(payload_json,'$.\"Game Time\"')={q(oldtip)}"
+        f" AND json_extract(payload_json,'$.\"Build At\"')={q(prior['Build At'])}"
+        f" AND json_extract(payload_json,'$.\"Build Source\"')={q(prior['Build Source'])}"
+        f" AND json_extract(payload_json,'$.\"Away Team\"')={q(prior['Away Team'])}"
+        f" AND json_extract(payload_json,'$.\"Home Team\"')={q(prior['Home Team'])}"
+        " AND COALESCE(json_extract(payload_json,'$.\"Actual Away\"'),'')='' AND COALESCE(json_extract(payload_json,'$.\"Actual Home\"'),'')=''")
+    guard=(f"{clock}<datetime({q(current_tip)}) AND {clock}<=datetime({q(market.captured.isoformat())},'+90 minutes')"
+           f" AND (SELECT COUNT(*) FROM dataset_rows WHERE {scope})=1"
+           f" AND EXISTS(SELECT 1 FROM dataset_rows WHERE {scope} AND {prior_guard})")
+    def req(sql):return {"type":"execute","stmt":{"sql":sql,"args":[]}}
+    archive="ncaaf_fixture_build_revisions"
+    payload=json.dumps(row,separators=(",",":"),ensure_ascii=False)
+    statements=[req("BEGIN IMMEDIATE"),
+      req(f"CREATE TABLE IF NOT EXISTS {archive}(revision TEXT PRIMARY KEY,game_id TEXT NOT NULL,date_key TEXT NOT NULL,old_tip TEXT NOT NULL,new_tip TEXT NOT NULL,observed_at TEXT NOT NULL,original_json TEXT NOT NULL)"),
+      req(f"CREATE TEMP TABLE ncaaf_revision_gate AS SELECT 1 AS allowed WHERE {guard}"),
+      req(f"INSERT OR IGNORE INTO {archive} SELECT {q(revision)},{q(gid)},{q(day)},{q(oldtip)},{q(current_tip)},{q(stamp.isoformat())},payload_json FROM dataset_rows WHERE {scope} AND {prior_guard} AND EXISTS(SELECT 1 FROM ncaaf_revision_gate)"),
+      req(f"UPDATE dataset_rows SET payload_json=json_patch(payload_json,{q(payload)}),source_hash='',imported_at={q(stamp.isoformat())} WHERE {scope} AND {prior_guard} AND EXISTS(SELECT 1 FROM {archive} WHERE revision={q(revision)}) AND EXISTS(SELECT 1 FROM ncaaf_revision_gate)"),
+      req("SELECT changes() AS saved"),req("DROP TABLE ncaaf_revision_gate"),req("COMMIT")]
+    with db.writes():responses=db.pipeline(statements,timeout=30,max_attempts=2)
+    return bool(int(turso._result_rows(responses[len(statements)-3])[0]["saved"]))

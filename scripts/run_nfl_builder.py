@@ -155,16 +155,25 @@ def run(args):
         for row in db.rows("game_previews", str(local.date())):
             if row.get("Spread Model Version") == SPREAD_VERSION and row.get("Total Model Version") == TOTAL_VERSION:
                 previews.setdefault(str(row.get("Game ID")), []).append(row)
-        plan = [(g, "early" if args.next_game else phase_for_game(g, now, previous,
-                 game_preview_ready=preview_matches_flex_clock(g, previews.get(g["Game ID"], ())))) for g in games]
-        plan = [(g, phase) for g, phase in plan if phase]
+        from shared.nfl_auto_storage import nfl_revision_baseline, save_revised_nfl_baseline
+        current_baselines=db.rows("daily_slate",str(local.date()))
+        revisions={g["Game ID"]:r for g in games if (r:=nfl_revision_baseline(g,current_baselines,now)) is not None}
+        revised_ids={str(r["Game ID"]) for r in current_baselines if r.get("Fixture Revision")}
+        plan=[]
+        for g in games:
+            gid=g["Game ID"]
+            if args.next_game: phase="early"
+            elif gid in revisions: phase="revision_"+revisions[gid][1]
+            elif gid in revised_ids: phase=None
+            else: phase=phase_for_game(g,now,previous,game_preview_ready=preview_matches_flex_clock(g,previews.get(gid,())))
+            if phase:plan.append((g,phase))
         emit("plan", mode="evaluate" if args.evaluate else "commit" if args.commit else "plan", games=[{"game_id": g["Game ID"], "game": f"{g['Away Team']} @ {g['Home Team']}", "kickoff": g["Game Time"], "phase": phase} for g, phase in plan])
         if not (args.evaluate or args.commit):
             return 0
         if builder is None:
             builder = prepare_builder(db)
         if args.commit and not getattr(args, "game_id", None):
-            emit("early_props_published", games=publish_saved_early_props(db, builder, games, previous, clock()))
+            emit("early_props_published", games=publish_saved_early_props(db, builder, [g for g in games if g["Game ID"] not in revisions and g["Game ID"] not in revised_ids], previous, clock()))
             settle_recent(db, builder, now)
             from shared.nfl_research_storage import settle_recent as settle_research
             try:
@@ -186,7 +195,7 @@ def run(args):
             emit("no_complete_markets")
             return 1 if args.next_game else 0
         props = fetch_props(on_event=emit)
-        inactives = fetch_inactives(on_event=emit) if args.next_game or any(phase not in {"early", "early_models"} for _, phase, _ in ready) else None
+        inactives = fetch_inactives(on_event=emit) if args.next_game or any(phase not in {"early", "early_models", "revision_early"} for _, phase, _ in ready) else None
         teams = {g[side] for g, _, _ in ready for side in ("Away Team", "Home Team")}
         seasons = {g["Season"] for g, _, _ in ready}
         if len(seasons) != 1:
@@ -213,7 +222,7 @@ def run(args):
                 builder._AUTO_SEASON = game["Season"]
                 if key not in weekly_cache:
                     weekly_cache[key] = weekly_inputs(builder, db, *key, now=clock(), commit=args.commit, on_event=emit)
-                result = compute(builder, game, market, weekly_cache[key], depth, props, now=clock(), phase="early" if phase == "early_models" else phase, depth_at=depth_at, inactives=inactives)
+                result = compute(builder, game, market, weekly_cache[key], depth, props, now=clock(), phase="early" if phase in {"early_models","revision_early"} else "pregame" if phase=="revision_pregame" else phase, depth_at=depth_at, inactives=inactives)
                 changed = not baseline or baseline["input_hash"] != result["input_hash"]
                 # Recheck the schedule and kickoff after cold input preparation.
                 checked_games = ([normalize_game(r) for r in db.schedule(game["Date"])
@@ -222,7 +231,11 @@ def run(args):
                 check = next((g for g in checked_games if g["Game ID"] == game["Game ID"]), None)
                 if not same_scheduled_game(game, check) or timestamp(check["Game Time"]) <= clock():
                     raise SourceError("NFL kickoff changed or elapsed while preparing the forecast.")
-                saved = save_run(db, builder, result, game, phase, clock()) if args.commit else False
+                if phase.startswith("revision_"):
+                    prior, actual_phase=revisions[game["Game ID"]]
+                    saved=save_revised_nfl_baseline(db,result,check,prior,actual_phase,clock()) if args.commit else False
+                else:
+                    saved = save_run(db, builder, result, game, phase, clock()) if args.commit else False
                 emit("evaluated", game_id=game["Game ID"], event_id=game.get("ESPN Game ID"), phase=phase, saved=saved, changed=changed,
                      props=len(result.get("props", [])), tracked_props=len(result.get("prop_tracker", [])),
                      model_version=builder.MODEL_VERSION, public_lock=phase == "pregame" and saved,

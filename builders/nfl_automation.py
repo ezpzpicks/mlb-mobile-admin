@@ -199,7 +199,7 @@ def resolve_date_schedule(day, saved_rows, live_schedule, *, on_event=lambda *a,
             on_event("schedule_fixture_unresolved", event_id=fixture["event_id"],
                      away=fixture["away"], home=fixture["home"], matches=len(candidates))
             continue
-        game = {**candidates[0], "ESPN Game ID": fixture["event_id"]}
+        game = {**candidates[0], "ESPN Game ID": fixture["event_id"], "Verified Schedule": True}
         result.append(game)
         if source == "live_schedule_recovered":
             on_event("schedule_fixture_recovered", game_id=game["Game ID"],

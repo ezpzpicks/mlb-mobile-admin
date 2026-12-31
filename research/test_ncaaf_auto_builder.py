@@ -539,3 +539,32 @@ def test_malformed_event_copy_does_not_block_other_fixture_at_runner_entry(monke
     assert any(e["event"]=="schedule_resolution" and e["id"]=="401862839"
                and e["category"]=="conflicting_event_copies" for e in events)
     assert any(e["event"]=="schedule_resolution" and e["category"]=="malformed_event" for e in events)
+
+
+def test_revised_automatic_kickoff_recomputes_only_baseline_and_keeps_prior_official_rows(database):
+    from dataclasses import replace
+    from shared.ncaaf_auto_builder import automatic_clock_revision
+    from shared.cfb_auto_persistence import save_revised_baseline
+    db,connection,_=database
+    builder,result,market=save_fixture()
+    assert save_once(db,builder,result,market,now=NOW)
+    raw=connection.execute("SELECT payload_json FROM dataset_rows WHERE dataset='daily_slate'").fetchone()[0]
+    prior=json.loads(raw)
+    game={**result["game"],"Verified Schedule":True,"Game Time":(market.kickoff+timedelta(hours=1)).isoformat()}
+    revised=replace(market,kickoff=market.kickoff+timedelta(hours=1))
+    official=connection.execute("SELECT dataset,payload_json FROM dataset_rows WHERE dataset!='daily_slate' ORDER BY dataset,row_index").fetchall()
+    assert automatic_clock_revision(game,[prior],NOW)==prior
+    assert save_revised_baseline(db,builder,{**result,"game":game},game,revised,prior,now=NOW)
+    assert connection.execute("SELECT original_json FROM ncaaf_fixture_build_revisions").fetchone()[0]==raw
+    active=json.loads(connection.execute("SELECT payload_json FROM dataset_rows WHERE dataset='daily_slate'").fetchone()[0])
+    assert active["Game Time"]==revised.kickoff.isoformat()
+    assert active["Fixture Revision"]
+    assert connection.execute("SELECT dataset,payload_json FROM dataset_rows WHERE dataset!='daily_slate' ORDER BY dataset,row_index").fetchall()==official
+    assert not save_revised_baseline(db,builder,{**result,"game":game},game,revised,prior,now=NOW)
+    assert automatic_clock_revision(game,[{**prior,"Build Source":"Manual"}],NOW) is None
+    assert automatic_clock_revision(game,[{**prior,"Actual Home":"24"}],NOW) is None
+    assert automatic_clock_revision({**game,"Verified Schedule":False},[prior],NOW) is None
+    # A verified return to the first time is a new generation, not a duplicate.
+    back={**game,"Game Time":market.kickoff.isoformat()}
+    assert save_revised_baseline(db,builder,{**result,"game":back},back,market,active,now=NOW+timedelta(minutes=1))
+    assert connection.execute("SELECT count(*) FROM ncaaf_fixture_build_revisions").fetchone()[0]==2
