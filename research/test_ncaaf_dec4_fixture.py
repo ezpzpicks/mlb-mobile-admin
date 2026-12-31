@@ -2,6 +2,7 @@
 and NWS point/hourly products, 2026-12-04. Market and personnel are test doubles.
 """
 from copy import deepcopy
+from datetime import timedelta
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,8 +29,9 @@ def resolve(key, data=DATA, stored=()):
                                     lambda group, y, t: data["groups"][group])
 
 
+@pytest.mark.parametrize("older_issue", [False, True])
 @pytest.mark.parametrize(("key", "expected"), [(SUN, (69, 3, .51)), (LIB, (58, 5, .49)), (NM, (45, 5, .02))])
-def test_scheduled_fixture_to_native_weather(key, expected, monkeypatch):
+def test_scheduled_fixture_to_native_weather(key, expected, older_issue, monkeypatch):
     from builders import cfb_builder as native
     row = resolve(key)[0][0]
     assert row["Game ID"] == key and row["New Verified Fixture"]
@@ -39,7 +41,15 @@ def test_scheduled_fixture_to_native_weather(key, expected, monkeypatch):
     monkeypatch.setattr(native, "_historical_hfa", lambda *_: (1.5, 0, 0, 0))
     monkeypatch.setattr(native, "_team_home_coordinates", lambda *_: {})
     monkeypatch.setattr(native, "_nws_weather", lambda *_: pytest.fail("unverified legacy fallback"))
-    monkeypatch.setattr(runner, "fixture_forecast", lambda r: fixture_forecast(r, DATA["weather"].__getitem__, lambda: AS_OF))
+    feed = deepcopy(DATA["weather"])
+    if older_issue:
+        # Freshly generated, location-specific NWS product still covers kickoff;
+        # older issue time is preserved in the actual builder receipt.
+        for product in feed.values():
+            props = product.get("properties", {})
+            if "updateTime" in props:
+                props["updateTime"] = (AS_OF - timedelta(hours=9)).isoformat()
+    monkeypatch.setattr(runner, "fixture_forecast", lambda r: fixture_forecast(r, feed.__getitem__, lambda: AS_OF))
     receipts = []
     monkeypatch.setattr(runner, "emit", lambda event, **r: receipts.append((event, r)))
     def evaluate(game, ratings, away, home, env, *args, **kwargs):
@@ -53,6 +63,9 @@ def test_scheduled_fixture_to_native_weather(key, expected, monkeypatch):
     event, receipt = receipts[0]
     assert event == "new_fixture_weather" and receipt["game_id"] == key
     assert instant(receipt["start"]) == kickoff and instant(receipt["received"]) < kickoff
+    if older_issue:
+        assert instant(receipt["issued"]) == AS_OF - timedelta(hours=9)
+        assert instant(receipt["issued"]) < instant(receipt["generated"]) <= instant(receipt["received"])
     assert receipt["venue_id"] == row["Venue ID"] and receipt["hourly"].startswith("https://api.weather.gov/")
 
 
@@ -88,7 +101,7 @@ def test_hierarchy_and_team_schedule_holds(fault):
     assert not rows and issues[0]["category"] == "new_fixture_unavailable"
 
 
-@pytest.mark.parametrize("fault", ["stale", "future", "early_product", "overlap", "adjacent", "offset", "two_hours",
+@pytest.mark.parametrize("fault", ["issue_after_product", "future", "early_product", "overlap", "adjacent", "offset", "two_hours",
                                    "unit", "temp_nan", "wind_range", "pop_missing", "pop_over", "pop_bool", "pop_units",
                                    "venue", "coordinate_conflict", "missing_coordinates", "timezone", "point", "grid", "polygon", "kickoff", "unreachable"])
 def test_reject_unverified_weather(fault):
@@ -100,7 +113,7 @@ def test_reject_unverified_weather(fault):
     data = product["properties"]
     r = data["periods"][1]
     assert instant(r["startTime"]) == instant(row["Game Time"])
-    if fault == "stale": data["updateTime"] = "2026-12-04T07:00:00Z"
+    if fault == "issue_after_product": data["updateTime"] = "2026-12-04T15:32:00Z"
     if fault == "future": data["generatedAt"] = "2026-12-04T15:32:00Z"
     if fault == "early_product": data["generatedAt"] = "2026-12-04T13:00:00Z"
     if fault == "overlap": data["periods"].append(deepcopy(r))
@@ -138,12 +151,12 @@ def test_genuine_zero_and_partial_hour_are_valid():
     assert (got["temperature_f"], got["wind_mph"], got["precipitation_probability"]) == (0, 0, 0)
 
 
-@pytest.mark.parametrize("fault", ["stale", "missing_pop", "wrong_grid"])
+@pytest.mark.parametrize("fault", ["issue_after_product", "missing_pop", "wrong_grid"])
 def test_scheduled_compute_holds_before_evaluation(fault, monkeypatch):
     row = resolve(NM)[0][0]
     feed = deepcopy(DATA["weather"])
     p = feed["https://api.weather.gov/gridpoints/ABQ/99,120/forecast/hourly"]["properties"]
-    if fault == "stale": p["updateTime"] = "2026-12-04T01:00:00Z"
+    if fault == "issue_after_product": p["updateTime"] = "2026-12-04T15:32:00Z"
     if fault == "missing_pop": del p["periods"][1]["probabilityOfPrecipitation"]
     if fault == "wrong_grid": del feed["https://api.weather.gov/gridpoints/ABQ/99,120/forecast/hourly"]
     monkeypatch.setattr(runner, "fixture_forecast", lambda r: fixture_forecast(r, feed.__getitem__, lambda: AS_OF))
