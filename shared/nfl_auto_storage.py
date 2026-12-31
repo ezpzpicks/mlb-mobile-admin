@@ -287,3 +287,75 @@ def upsert_results(db, dataset, rows, columns, now):
     with db.writes():
         db.pipeline([request("BEGIN IMMEDIATE"), *_dataset_requests(db, dataset, rows, columns, now, update=True), request("COMMIT")], max_attempts=1)
     return True
+
+
+def nfl_revision_baseline(game, prior_rows, now):
+    """Verified current ESPN/native schedule and exact existing automatic
+    baseline determine the revised-clock phase. No manual row is reopened.
+    """
+    from shared.ncaaf_auto_builder import timestamp
+    from builders.nfl_automation import PREGAME_WINDOW_MINUTES, ET
+    if game.get("Verified Schedule") is not True or not game.get("ESPN Game ID"):
+        return None
+    tip=timestamp(game.get("Game Time"))
+    if not tip or (tip-now).total_seconds()<600 or str(game.get("Completed","")).lower() in {"true","1","yes"}:
+        return None
+    local=now.astimezone(ET)
+    if game.get("Date")!=str(local.date()) or local.hour<8:
+        return None
+    if all(str(game.get(k, "")).strip() not in {"", "None", "nan"} for k in ("Away Score", "Home Score")):
+        return None
+    matches=[r for r in prior_rows if str(r.get("Game ID",""))==str(game["Game ID"])]
+    if len(matches)!=1:return None
+    old=matches[0]
+    old_tip=timestamp(old.get("Game Time"))
+    if (not old_tip or old.get("Build Policy")!=POLICY or old.get("Date")!=game["Date"]
+        or any(str(old.get(k,""))!=str(game[k]) for k in ("Away Team","Home Team"))
+        or not old.get("Build At")
+        or any(str(old.get(k,"")).strip() not in {"","None","nan"} for k in ("Actual Away","Actual Home"))):
+        return None
+    phase="early" if (tip-now).total_seconds()/60>PREGAME_WINDOW_MINUTES else "pregame"
+    if old_tip!=tip:return old,phase
+    if old.get("Fixture Revision") and old.get("Build Phase")=="early" and phase=="pregame":return old,phase
+    return None
+
+
+def save_revised_nfl_baseline(db,result,game,prior,phase,now):
+    """Atomically replace only a scheduled model baseline at the new clock.
+    Original receipts, trackers, props and settlement data remain untouched.
+    """
+    from datetime import timedelta
+    candidate=nfl_revision_baseline(game,[prior],now)
+    if not candidate or candidate[1]!=phase:return False
+    q=db.turso._sql_text
+    gid,day=str(game["Game ID"]),str(game["Date"])
+    provenance=result.get("provenance",{})
+    freshness=""
+    observations=[(provenance.get("props",{}).get("observed_at"),30),
+                  (provenance.get("depth_observed_at"),15),(provenance.get("game_market_observed_at"),90)]
+    if phase=="pregame":observations.append(((provenance.get("inactives") or {}).get("observed_at"),15))
+    for stamp,minutes in observations:
+        observed=datetime.fromisoformat(stamp) if stamp else None
+        if observed is None or not -timedelta(minutes=1)<=now-observed<=timedelta(minutes=minutes):return False
+        freshness+=f" AND datetime('now')<=datetime({q(stamp)},'+{minutes} minutes')"
+    generation=hashlib.sha256(json.dumps([gid,day,prior["Game Time"],game["Game Time"],prior["Build At"],now.isoformat()]).encode()).hexdigest()
+    row={str(k):"" if v is None else str(v) for k,v in clean(result["slate"]).items()}
+    for field in ("Actual Away","Actual Home","Result"):row.pop(field,None)
+    row.update({"Build Policy":POLICY,"Build Phase":phase,"Build At":now.isoformat(),"Game Time":game["Game Time"],"Fixture Revision":generation})
+    if phase=="early":row.update({"Spread Grade":"No Play (pending pregame)","Total Grade":"No Play (pending pregame)"})
+    scope=f"sport='NFL' AND dataset='daily_slate' AND date_key={q(day)} AND game_key={q(gid)}"
+    checks=" AND ".join(f"json_extract(payload_json,{q('$.\"'+k+'\"')})={q(prior[k])}" for k in ("Game Time","Build At","Build Policy","Away Team","Home Team"))
+    checks+=" AND COALESCE(json_extract(payload_json,'$.\"Actual Away\"'),'')='' AND COALESCE(json_extract(payload_json,'$.\"Actual Home\"'),'')=''"
+    guard=(f"datetime('now')<datetime({q(game['Game Time'])}) AND datetime({q(now.isoformat())})<datetime({q(game['Game Time'])})"+freshness
+       +f" AND (SELECT COUNT(*) FROM dataset_rows WHERE {scope})=1 AND EXISTS(SELECT 1 FROM dataset_rows WHERE {scope} AND {checks})")
+    payload=json.dumps(row,separators=(",",":"),ensure_ascii=False)
+    archive="nfl_fixture_build_revisions"
+    def req(sql):return {"type":"execute","stmt":{"sql":sql,"args":[]}}
+    statements=[req("BEGIN IMMEDIATE"),
+      req(f"CREATE TABLE IF NOT EXISTS {archive}(revision TEXT PRIMARY KEY,game_id TEXT NOT NULL,date_key TEXT NOT NULL,old_tip TEXT NOT NULL,new_tip TEXT NOT NULL,observed_at TEXT NOT NULL,original_json TEXT NOT NULL)"),
+      req(f"CREATE TEMP TABLE nfl_revision_gate AS SELECT 1 AS allowed WHERE {guard}"),
+      req(f"INSERT OR IGNORE INTO {archive} SELECT {q(generation)},{q(gid)},{q(day)},{q(prior['Game Time'])},{q(game['Game Time'])},{q(now.isoformat())},payload_json FROM dataset_rows WHERE {scope} AND {checks} AND EXISTS(SELECT 1 FROM nfl_revision_gate)"),
+      req(f"UPDATE dataset_rows SET payload_json=json_patch(payload_json,{q(payload)}),source_hash='',imported_at={q(now.isoformat())} WHERE {scope} AND {checks} AND EXISTS(SELECT 1 FROM {archive} WHERE revision={q(generation)}) AND EXISTS(SELECT 1 FROM nfl_revision_gate)"),
+      req("SELECT changes() AS saved"),req("DROP TABLE nfl_revision_gate"),req("COMMIT")]
+    with db.writes():responses=db.pipeline(statements,max_attempts=1)
+    return bool(int(db.turso._result_rows(responses[len(statements)-3])[0]["saved"]))
