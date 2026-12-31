@@ -16,7 +16,7 @@ def test_revised_history_saved_in_new_generation_without_rewriting_original(monk
     history = {"schema":"nba-combined-history-v1","date":day,"gameId":gid,"tipoff":old_tip,
                "through":(now.date()-timedelta(days=1)).isoformat(),"venue":"home","awayId":"1","homeId":"2",
                "observedAt":(now-timedelta(hours=2)).isoformat(),"history":[{"prior":"unchanged"}],"rating":{"margin":1}}
-    schedule={"Source":"ESPN NBA schedule; ScoresAndOdds market lines","Status":"STATUS_SCHEDULED","Completed":"FALSE",
+    schedule={"Game ID":gid,"Source":"ESPN NBA schedule; ScoresAndOdds market lines","Status":"STATUS_SCHEDULED","Completed":"FALSE",
               "Fixture Revision":"verified-revision","Fixture Revision At":(now-timedelta(minutes=2)).isoformat(),
               "Game Time":new_tip,"Home Team ID":"2","Away Team ID":"1"}
     conn=sqlite3.connect(":memory:")
@@ -40,6 +40,19 @@ def test_revised_history_saved_in_new_generation_without_rewriting_original(monk
     assert store.combined_history_ids(day,[game])=={gid}
     unchanged=json.loads(conn.execute("SELECT payload_json FROM nba_combined_spread_history").fetchone()[0])
     assert unchanged==history
+    # A→B→A and A→B→C→B are different immutable generations even
+    # when the same tip reappears. Do not let an old clock mark it ready.
+    for index, current_tip in enumerate([old_tip,(now+timedelta(minutes=105)).isoformat(),new_tip],2):
+        schedule["Game Time"]=current_tip
+        schedule["Fixture Revision"]=f"verified-revision-{index}"
+        conn.execute("UPDATE dataset_rows SET payload_json=?",(json.dumps(schedule),))
+        current={**game,"tipoff":current_tip}
+        assert store.combined_history_ids(day,[current])==set()
+        rebound=store.revised_combined_history(current,day,now)
+        assert rebound is not None and rebound["fixtureRevision"]==schedule["Fixture Revision"]
+        assert store.save_combined_history(rebound)
+        assert store.combined_history_ids(day,[current])=={gid}
+    assert conn.execute("SELECT COUNT(*) FROM nba_combined_spread_history_revisions").fetchone()[0]==4
     assert store.revised_combined_history({**game,"completed":True},day,now) is None
     assert store.revised_combined_history({**game,"away":{"espn_team_id":"99"}},day,now) is None
     assert store.revised_combined_history(game,day,now+timedelta(hours=2)) is None
