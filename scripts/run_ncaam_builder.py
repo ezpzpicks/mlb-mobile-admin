@@ -359,6 +359,24 @@ def fixture_fingerprint(game):
             "venue_id": game.get("fixture_venue_id", ""), "revision": game.get("fixture_revision", "")}
 
 
+def apply_pregame_fixture_revisions(slate, active_schedules, observed_at, on_event=emit):
+    for game in slate:
+        # An already-started game cannot enter the pregame builder. Its
+        # updated public status is not a failed pregame revision witness.
+        # Leave independent historical lock/settlement recovery untouched.
+        if (game["status"] in {"STATUS_IN_PROGRESS", "STATUS_HALFTIME", "STATUS_END_PERIOD",
+                               "STATUS_FINAL", "STATUS_FINAL_OVERTIME"}
+                and timestamp(game["tipoff"]) <= observed_at):
+            continue
+        try:
+            revision = revision_for_fixture(game, active_schedules, observed_at)
+            if revision:
+                game["fixture_revision"] = revision
+        except (ValueError, KeyError, TypeError) as exc:
+            game["status"] = "UNKNOWN_TIME"
+            on_event("schedule_fixture_rejected", game_id=game["game_id"], tipoff=game["tipoff"], reason=str(exc))
+
+
 def run(args):
     now = datetime.now(timezone.utc)
     if args.commit and os.getenv("NCAAM_AUTO_BUILDER_ENABLED", "").lower() not in {"1", "true", "yes"}:
@@ -380,14 +398,7 @@ def run(args):
     except Exception as exc:
         emit("fixture_revision_lookup_deferred", error=str(exc))
         active_schedules = []
-    for game in slate:
-        try:
-            revision = revision_for_fixture(game, active_schedules, observed_at)
-            if revision:
-                game["fixture_revision"] = revision
-        except (ValueError, KeyError, TypeError) as exc:
-            game["status"] = "UNKNOWN_TIME"
-            emit("schedule_fixture_rejected", game_id=game["game_id"], tipoff=game["tipoff"], reason=str(exc))
+    apply_pregame_fixture_revisions(slate, active_schedules, observed_at)
     existing = store.rows(db, store.FORECASTS, day)
     history, blocked_history = forecast_history(existing, day)
     blocked_history = {gid for gid in blocked_history if recovery.selected(args, gid)}
