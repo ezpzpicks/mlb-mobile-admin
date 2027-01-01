@@ -222,6 +222,58 @@ def same_scheduled_game(original, check):
     return True
 
 
+def verified_schedule_rest(game, rows):
+    """Refresh only calendar rest for the exact ESPN-confirmed native fixture.
+
+    The season schedule must independently agree with the last completed game
+    for each ordered team. An unverified or conflicting source cannot supply
+    new rest values; the caller retains its original schedule row.
+    """
+    if game.get("Verified Schedule") is not True or not str(game.get("ESPN Game ID","")).isdigit():
+        return None
+    gid=str(game["Game ID"])
+    candidates=[row for row in rows if str(row.get("Game ID",""))==gid]
+    if len(candidates)!=1:
+        return None
+    try:
+        current=normalize_game(candidates[0])
+        if not same_scheduled_game(game,{**current,"ESPN Game ID":game["ESPN Game ID"]}):
+            return None
+        target=datetime.fromisoformat(game["Date"]).date()
+        if str(current.get("Completed","")).lower() in {"true","1","yes"}:
+            return None
+        if all(number(current.get(k)) is not None for k in ("Away Score","Home Score")):
+            return None
+        evidence={"source":"current native season schedule and completed previous fixtures"}
+        for side in ("Away","Home"):
+            club=game[f"{side} Team"]
+            prior=[]
+            for row in rows:
+                if str(row.get("Game ID",""))==gid or int(float(row.get("Season",0)))!=game["Season"]:
+                    continue
+                if club not in (team_key(row.get("Away Team","")),team_key(row.get("Home Team",""))):
+                    continue
+                if int(float(row.get("Week",0)))>=game["Week"]:
+                    continue
+                if any(number(row.get(k)) is None or number(row.get(k))<0 for k in ("Away Score","Home Score")):
+                    continue
+                day=datetime.fromisoformat(str(row.get("Game Date") or row.get("Date"))[:10]).date()
+                if day<target:
+                    prior.append((day,str(row["Game ID"])))
+            if not prior:
+                return None
+            latest=max(day for day,_ in prior)
+            ids=[event_id for day,event_id in prior if day==latest]
+            rest=(target-latest).days
+            stated=number(current.get(f"{side} Rest"))
+            if len(ids)!=1 or not 1<=rest<=20 or stated!=rest:
+                return None
+            evidence[side.lower()]={"days":rest,"previous_game_id":ids[0],"previous_date":latest.isoformat()}
+        return {"Away Rest":evidence["away"]["days"],"Home Rest":evidence["home"]["days"],"Verified Rest":evidence}
+    except (KeyError,TypeError,ValueError,SourceError,OverflowError):
+        return None
+
+
 def phase_for_game(game, now, previous, *, game_preview_ready=True):
     kickoff = timestamp(game["Game Time"])
     minutes = (kickoff - now).total_seconds() / 60
@@ -469,6 +521,7 @@ def input_identity(game, market, quotes, depth, weather, inactives):
     # not. Exclude those from the change fingerprint; keep them in provenance.
     value = {"game": {k: game[k] for k in ("Game ID", "Game Time", "Away Team", "Home Team", "Season", "Week")},
         "market": [market.home_spread, market.total], "quotes": sorted(quotes, key=lambda q: (q["team"], q["player"], q["market"], q["book"])),
+        **({"verified_rest":[game["Away Rest"],game["Home Rest"]]} if game.get("Verified Rest") else {}),
         "depth": sorted(records(depth), key=lambda r: (r["team_norm"], r["pos_norm"], r["pos_rank_num"], r["name_norm"])),
         "weather": {k: v for k, v in weather.items() if k != "fetched_at"}, "inactives": {t: inactives["teams"].get(t, []) for t in (game["Away Team"], game["Home Team"])} if inactives else {}}
     return hashlib.sha256(json.dumps(clean(value), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -594,6 +647,7 @@ def compute(builder, game, market, weekly, depth, props, *, now, phase, depth_at
             "quotes": matched, "depth_observed_at": depth_at, "game_market_observed_at": market.captured.isoformat(),
             "inactives": inactives, "weather": weather, "model_version": builder.MODEL_VERSION,
             "weekly_input_key": weekly.get("input_cache_key"), "weekly_input_observed_at": weekly.get("input_observed_at"),
-            "ratings": ratings, "home_field": hfa, "lineup_summaries": summaries, "game_projection": projection}})
+            "ratings": ratings, "home_field": hfa, "lineup_summaries": summaries, "game_projection": projection,
+            **({"schedule_rest":game["Verified Rest"]} if game.get("Verified Rest") else {})}})
     from builders.nfl_research import attach
     return attach(result, weekly["ratings"])
