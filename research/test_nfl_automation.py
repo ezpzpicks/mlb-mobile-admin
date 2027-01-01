@@ -511,3 +511,21 @@ def test_adjacent_date_nfl_generation_preserves_signed_records_and_rejects_confl
     assert day==g["Date"] and json.loads(payload)["Date"]==g["Date"]
     assert conn.execute("SELECT * FROM nfl_auto_runs").fetchall()==signed
     assert not save_revised_nfl_baseline(db,result,g,prior,"early",NOW)
+
+
+def test_exact_schedule_rest_corrects_only_verified_fixture_using_completed_previous_games():
+    from builders.nfl_automation import normalize_game, verified_schedule_rest
+    game=normalize_game({"Season":2026,"Week":17,"Game ID":"2026_17_BAL_CIN","Game Time":"2026-12-31T20:15:00-05:00","Away Team":"BAL","Home Team":"CIN","Away Rest":4,"Home Rest":4})
+    game.update({"Verified Schedule":True,"ESPN Game ID":"401873156"})
+    native={**game,"Home Rest":5}
+    bal={"Season":2026,"Week":16,"Game ID":"2026_16_BAL_BUF","Game Date":"2026-12-27","Away Team":"BAL","Home Team":"BUF","Away Score":17,"Home Score":20}
+    cin={"Season":2026,"Week":16,"Game ID":"2026_16_CIN_IND","Game Date":"2026-12-26","Away Team":"CIN","Home Team":"IND","Away Score":30,"Home Score":22}
+    checked=verified_schedule_rest(game,[native,bal,cin])
+    assert checked["Away Rest"]==4 and checked["Home Rest"]==5
+    assert checked["Verified Rest"]["home"]["previous_game_id"]==cin["Game ID"]
+    assert game["Home Rest"]==4  # never mutate the previously saved row
+    assert verified_schedule_rest(game,[{**native,"Home Rest":4},bal,cin]) is None
+    assert verified_schedule_rest(game,[native,bal,{**cin,"Home Score":""}]) is None
+    assert verified_schedule_rest(game,[native,native,bal,cin]) is None
+    assert verified_schedule_rest(game,[{**native,"Home Team":"CLE"},bal,cin]) is None
+    assert verified_schedule_rest({**game,"Verified Schedule":False},[native,bal,cin]) is None
