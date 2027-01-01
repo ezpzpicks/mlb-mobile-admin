@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from builders.nfl_automation import ET, checked_depth, compute, environment, fetch_depth, game_market, input_identity, normalize_game, phase_for_game, preview_matches_flex_clock, resolve_date_schedule, same_scheduled_game, weekly_inputs
+from builders.nfl_automation import ET, checked_depth, compute, environment, fetch_depth, game_market, input_identity, normalize_game, phase_for_game, preview_matches_flex_clock, resolve_date_schedule, same_scheduled_game, verified_schedule_rest, weekly_inputs
 from builders.nfl_rotowire_props import SourceError, apply_quotes, fetch_inactives, fetch_props
 from shared.ncaaf_auto_builder import timestamp
 from shared.nfl_auto_storage import NflDatabase, POLICY, records, save_run, upsert_results, publish_saved_early_props
@@ -190,7 +190,21 @@ def run(args):
             try:
                 if game["Date"] not in market_rows:
                     market_rows[game["Date"]] = db.rows("weekly_market_trends", game["Date"])
-                ready.append((game, phase, game_market(market_rows[game["Date"]], game, clock())))
+                market=game_market(market_rows[game["Date"]], game, clock())
+                if game.get("Verified Schedule") is True:
+                    try:
+                        rest=verified_schedule_rest(game,live_schedule(game["Season"]))
+                    except Exception as exc:
+                        emit("schedule_rest_unavailable",game_id=game["Game ID"],reason=type(exc).__name__)
+                        rest=None
+                    if rest:
+                        previous_rest={k:game.get(k) for k in ("Away Rest","Home Rest")}
+                        game.update(rest)
+                        emit("schedule_rest_verified",game_id=game["Game ID"],previous=previous_rest,
+                             away=game["Away Rest"],home=game["Home Rest"],evidence=game["Verified Rest"])
+                    else:
+                        emit("schedule_rest_unverified",game_id=game["Game ID"],reason="exact current rest or completed previous fixture unavailable")
+                ready.append((game, phase, market))
             except SourceError as exc:
                 emit("waiting_for_market", game_id=game["Game ID"], event_id=game.get("ESPN Game ID"), kickoff=game["Game Time"], phase=phase, reason=str(exc))
         if not ready:
